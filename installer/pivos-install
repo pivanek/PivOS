@@ -135,6 +135,17 @@ HOST=${HOST:-$HOSTNAME_DEFAULT}
 # letters, digits and dashes, not starting with a dash, at most 63 characters
 [[ $HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || die "invalid hostname: $HOST"
 
+read -rp "User name: " NEW_USER
+# lowercase letters, digits, _ and -, starting with a letter or _, at most 32 characters
+[[ $NEW_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name: '$NEW_USER' (use lowercase letters, digits, _ and -)"
+[[ $NEW_USER != root ]] || die "the user cannot be root (root will be locked, use sudo)"
+# -s: do not echo the password; kept only in memory and set with chpasswd later
+read -rsp "Password for $NEW_USER: " NEW_PASS; echo
+read -rsp "Password again: " NEW_PASS2; echo
+[[ -n $NEW_PASS ]] || die "the password cannot be empty"
+[[ $NEW_PASS == "$NEW_PASS2" ]] || die "the passwords do not match"
+unset NEW_PASS2
+
 # ---- plan + confirmation ----
 cat <<EOF
 
@@ -144,6 +155,7 @@ Installation plan:
     $ESP  ESP FAT32   512 MiB  -> /efi
     $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
   Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
+  User $NEW_USER (administrator via sudo), root account locked
 
 Current contents of the disk:
 $(lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK")
@@ -253,4 +265,25 @@ echo
 for f in localtime locale.conf vconsole.conf hostname; do
   printf '  /etc/%-14s %s\n' "$f" "$(if [[ -L /mnt/etc/$f ]]; then readlink "/mnt/etc/$f"; else cat "/mnt/etc/$f"; fi)"
 done
-echo "Step 2.6 done: time zone, locale, keyboard and hostname set. The installation continues in the next steps."
+
+# ---- user ----
+echo ">> Creating user $NEW_USER"
+# useradd -m copies /etc/skel into the new home, so our dotfiles must be there first
+cp -a "$SKEL_DIR/." /mnt/etc/skel/
+# wheel = administrators; audio/video/input groups are not needed, systemd-logind
+# gives the logged-in user access to these devices
+arch-chroot /mnt useradd -m -G wheel -s /bin/bash "$NEW_USER"
+# chpasswd reads "user:password" from stdin, so the password never appears on a command line
+printf '%s:%s\n' "$NEW_USER" "$NEW_PASS" | arch-chroot /mnt chpasswd
+unset NEW_PASS
+
+echo ">> sudo for the wheel group, locking root"
+echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
+chmod 440 /mnt/etc/sudoers.d/10-wheel           # sudo ignores files others can write to
+arch-chroot /mnt visudo -cf /etc/sudoers.d/10-wheel >/dev/null || die "invalid /etc/sudoers.d/10-wheel"
+arch-chroot /mnt passwd -l root                 # no root login; administration via sudo
+
+echo
+arch-chroot /mnt id "$NEW_USER"
+find "/mnt/home/$NEW_USER" -mindepth 1 -maxdepth 3 -printf '  ~/%P\n' | sort
+echo "Step 2.7 done: user $NEW_USER created. The installation continues in the next steps."
