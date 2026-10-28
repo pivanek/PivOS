@@ -5,6 +5,14 @@ die() { echo "CHYBA: $*" >&2; exit 1; }
 # print packages from lists, without comments and empty lines
 read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
 
+FAST=0 # --fast: quicker test build (zstd instead of xz, bigger ISO)
+for arg in "$@"; do
+  case $arg in
+    --fast) FAST=1 ;;
+    *) die "neznamy parametr: $arg (pouziti: sudo ./build.sh [--fast])" ;;
+  esac
+done
+
 [[ $EUID -eq 0 ]] || die "spust jako root: sudo ./build.sh"
 command -v mkarchiso >/dev/null || die "chybi archiso: sudo pacman -S archiso"
 
@@ -28,6 +36,12 @@ sed -i -e 's|^iso_name=.*|iso_name="pivos"|' \
        -e 's|^iso_publisher=.*|iso_publisher="pivanek"|' \
        -e 's|^iso_application=.*|iso_application="PivOS Live/Install"|' \
        "$BUILD/profiledef.sh"
+
+# test builds: compressing the live system with xz is the slowest part of the build
+if (( FAST )); then
+  sed -i "s|^airootfs_image_tool_options=.*|airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '3' '-b' '1M')|" \
+    "$BUILD/profiledef.sh"
+fi
 
 # 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
 { cat "$RELENG/packages.x86_64"; read_list "$SRC/packages/desktop.txt" "$SRC/packages/live.txt"; } \
