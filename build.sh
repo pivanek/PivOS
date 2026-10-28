@@ -38,9 +38,15 @@ sed -i -e 's|^iso_name=.*|iso_name="pivos"|' \
        "$BUILD/profiledef.sh"
 
 # test builds: compressing the live system with xz is the slowest part of the build
+# (squashfs of the live system + initramfs, releng uses xz -9e for it)
 if (( FAST )); then
+  echo ">> Rezim: --fast (zstd, vetsi ISO)"
   sed -i "s|^airootfs_image_tool_options=.*|airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '3' '-b' '1M')|" \
     "$BUILD/profiledef.sh"
+  sed -i -e 's|^COMPRESSION=.*|COMPRESSION="zstd"|' -e 's|^COMPRESSION_OPTIONS=.*|COMPRESSION_OPTIONS=(-3)|' \
+    "$AIR/etc/mkinitcpio.conf.d/archiso.conf"
+else
+  echo ">> Rezim: finalni (xz, mensi ISO, pomalejsi; pro test: --fast)"
 fi
 
 # 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
@@ -73,14 +79,20 @@ grep -q -- '--autologin live' "$AUTOLOGIN" || die "autologin se nepodarilo preps
 mkdir -p "$AIR/home/live"
 cp -a "$SRC/skel/." "$AIR/home/live/"
 
-# 5) owner and permissions (mkarchiso drops them when copying airootfs)
+# 5) installer + the data it installs from (package lists, skel for the new user)
+mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
+cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
+cp -a "$SRC/packages" "$SRC/skel" "$AIR/usr/share/pivos/"
+
+# 6) owner and permissions (mkarchiso drops them when copying airootfs)
 # "/home/live/" with a trailing slash = recursive; X = executable only for directories, not files
 sed -i '/^file_permissions=(/a\
   ["/etc/gshadow"]="0:0:400"\
   ["/etc/sudoers.d/live"]="0:0:440"\
-  ["/home/live/"]="1000:1000:u=rwX,go=rX"' "$BUILD/profiledef.sh"
+  ["/home/live/"]="1000:1000:u=rwX,go=rX"\
+  ["/usr/local/bin/pivos-install"]="0:0:755"' "$BUILD/profiledef.sh"
 
-# 6) build
+# 7) build
 rm -f "$OUT"/pivos-*.iso
 mkarchiso -v -w "$WORK" -o "$OUT" "$BUILD"
 # give out/ to whoever ran sudo (otherwise it could only be deleted with sudo)

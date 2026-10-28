@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# PivOS installer v1: wipes a whole disk and installs PivOS (UEFI, btrfs, GRUB).
+# Run it in the live ISO: sudo pivos-install
+# WARNING: erases the selected disk. Test it in a virtual machine first.
+set -euo pipefail
+
+# ---- settings ----
+# shellcheck disable=SC2034  # used by the next steps of the installer
+{
+HOSTNAME_DEFAULT=pivos
+TIMEZONE=Europe/Prague
+LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
+KEYMAP=us                           # console keyboard layout
+}
+PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
+SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
+# ------------------
+
+die() { echo "CHYBA: $*" >&2; exit 1; }
+# yes/no question, the default is "no"
+yesno() { local a; read -rp "$1 [y/N]: " a; [[ $a == [yY] ]]; }
+# print packages from lists, without comments and empty lines
+read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
+
+# ---- checks: nothing is changed before all of them pass ----
+[[ $EUID -eq 0 ]] || die "spust jako root: sudo pivos-install"
+# /run/archiso exists only in the live ISO; protects the host from being wiped by mistake
+[[ -d /run/archiso ]] || die "instalator se spousti jen z live ISO PivOS"
+[[ -d /sys/firmware/efi/efivars ]] || die "system nebezi v UEFI rezimu (BIOS zatim neni podporovany)"
+[[ -d $PKG_DIR && -d $SKEL_DIR ]] || die "chybi $PKG_DIR nebo $SKEL_DIR (je ISO postavene z aktualniho build.sh?)"
+ping -c1 -W3 archlinux.org >/dev/null 2>&1 || die "neni pripojeni k internetu (pacstrap stahuje balicky)"
+
+echo "Kontroly OK: root, live ISO, UEFI, seznamy balicku, internet."
