@@ -1,4 +1,4 @@
-# Virtualizace (QEMU/KVM + virt-manager); instalator zapne libvirtd
+# Virtualization (QEMU/KVM + virt-manager); the installer enables libvirtd
 qemu-desktop
 libvirt
 virt-manager

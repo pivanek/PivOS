@@ -1,5 +1,5 @@
-# Herni vrstva (instalator zapne multilib)
-# NVIDIA ovladac pro GTX 1070 (Pascal) zatim NENI - doplnit az po overeni nazvu balicku
+# Gaming layer (the installer enables multilib)
+# NVIDIA driver for GTX 1070 (Pascal) NOT included yet - add after verifying package names
 steam
 gamemode
 mangohud

@@ -1,4 +1,4 @@
-# Vyvojarska vrstva (jazyky radeji pres mise/rustup, ne pacman)
+# Development layer (languages preferably via mise/rustup, not pacman)
 base-devel
 neovim
 docker

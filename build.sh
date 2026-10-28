@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail # exit on error, unset variable or failed pipe
+
+die() { echo "CHYBA: $*" >&2; exit 1; }
+# print packages from lists, without comments and empty lines
+read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
+
+[[ $EUID -eq 0 ]] || die "spust jako root: sudo ./build.sh"
+command -v mkarchiso >/dev/null || die "chybi archiso: sudo pacman -S archiso"
+
+SRC=$(cd "$(dirname "$0")" && pwd)       # PivOS repo
+RELENG=/usr/share/archiso/configs/releng # template, never modified
+BUILD=/var/tmp/pivos-build               # temporary copy of the profile, modified here
+WORK=/var/tmp/pivos-work                 # mkarchiso work dir (several GB)
+OUT=$SRC/out
+AIR=$BUILD/airootfs                      # = root of the live system
+
+# 0) check package lists; prints bad packages and stops the build
+"$SRC/tools/check_packages.sh" || die "build zastaven, oprav seznamy balicku"
+
+# 1) clean copy of releng
+rm -rf "$BUILD" "$WORK"
+cp -a "$RELENG" "$BUILD"
+
+# 2) branding (iso_label must be uppercase, max 32 characters)
+sed -i -e 's|^iso_name=.*|iso_name="pivos"|' \
+       -e "s|^iso_label=.*|iso_label=\"PIVOS_$(date +%Y%m)\"|" \
+       -e 's|^iso_publisher=.*|iso_publisher="pivanek"|' \
+       -e 's|^iso_application=.*|iso_application="PivOS Live/Install"|' \
+       "$BUILD/profiledef.sh"
+
+# 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
+{ cat "$RELENG/packages.x86_64"; read_list "$SRC/packages/desktop.txt" "$SRC/packages/live.txt"; } \
+  | grep -vx modemmanager | sort -u > "$BUILD/packages.x86_64"
+# releng also enables ModemManager; without the package these links would point nowhere
+rm -f "$AIR/etc/systemd/system/multi-user.target.wants/ModemManager.service" \
+      "$AIR/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service"
+
+# 4) live user "live" (as described in ArchWiki: archiso -> Users and passwords)
+# releng has passwd and shadow (root only) but no group and gshadow -> they must include root too.
+# The remaining system groups are added by systemd-sysusers.
+echo 'live:x:1000:1000:PivOS live:/home/live:/bin/bash' >> "$AIR/etc/passwd"
+echo 'live::14871::::::'                                >> "$AIR/etc/shadow"   # empty password
+printf '%s\n' 'root:x:0:root' 'live:x:1000:'   > "$AIR/etc/group"
+printf '%s\n' 'root:!*::root' 'live:!*::'      > "$AIR/etc/gshadow"
+mkdir -p "$AIR/etc/sudoers.d"
+echo 'live ALL=(ALL:ALL) NOPASSWD: ALL' > "$AIR/etc/sudoers.d/live"
+
+# systemd 262 tries to loop-attach the boot CD to find GPT partitions ("No suitable
+# partitions found"); archiso mounts the medium itself, so mask the unit in the live ISO
+ln -sf /dev/null "$AIR/etc/systemd/system/systemd-loop@.service"
+
+# autologin on tty1: root -> live
+AUTOLOGIN=$AIR/etc/systemd/system/getty@tty1.service.d/autologin.conf
+sed -i 's/--autologin root/--autologin live/' "$AUTOLOGIN"
+grep -q -- '--autologin live' "$AUTOLOGIN" || die "autologin se nepodarilo prepsat (zmenil se releng?)"
+
+# home of the live user = our skel
+mkdir -p "$AIR/home/live"
+cp -a "$SRC/skel/." "$AIR/home/live/"
+
+# 5) owner and permissions (mkarchiso drops them when copying airootfs)
+# "/home/live/" with a trailing slash = recursive; X = executable only for directories, not files
+sed -i '/^file_permissions=(/a\
+  ["/etc/gshadow"]="0:0:400"\
+  ["/etc/sudoers.d/live"]="0:0:440"\
+  ["/home/live/"]="1000:1000:u=rwX,go=rX"' "$BUILD/profiledef.sh"
+
+# 6) build
+rm -f "$OUT"/pivos-*.iso
+mkarchiso -v -w "$WORK" -o "$OUT" "$BUILD"
+# give out/ to whoever ran sudo (otherwise it could only be deleted with sudo)
+chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
+echo "Hotovo: $(ls "$OUT"/pivos-*.iso)"

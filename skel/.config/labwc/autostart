@@ -1,0 +1,3 @@
+# Run by labwc at startup. A background colour instead of a wallpaper for now.
+swaybg -c '#14161B' >/dev/null 2>&1 &
+waybar >/dev/null 2>&1 &

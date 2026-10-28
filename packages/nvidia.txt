@@ -1,4 +1,4 @@
-# Predpoklady pro NVIDIA 580xx z AUR (Pascal/Maxwell/Volta); samotny ovladac instaluje yay
+# Prerequisites for NVIDIA 580xx from the AUR (Pascal/Maxwell/Volta); the driver itself is installed by yay
 base-devel
 dkms
 linux-headers

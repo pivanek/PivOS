@@ -1,4 +1,4 @@
-# Navic jen pro zivy system (ISO)
+# Extra packages for the live system (ISO) only
 sudo
 gptfdisk
 parted

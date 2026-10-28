@@ -22,14 +22,15 @@ classic floating-window Wayland desktop.**
 
 ## What's inside
 
-| Part | Choice |
-|---|---|
-| Base | Arch Linux, built with the official `archiso` (`releng` profile) |
-| Desktop | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
-| Audio | PipeWire + WirePlumber |
-| Filesystem | btrfs with subvolumes: `@`, `@home`, `@log`, `@pkg`, `@snapshots` |
-| Bootloader | GRUB (UEFI; BIOS planned) |
-| Installer | interactive shell script now, Calamares later |
+
+| Part       | Choice                                                                    |
+| ---------- | ------------------------------------------------------------------------- |
+| Base       | Arch Linux, built with the official`archiso` (`releng` profile)           |
+| Desktop    | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
+| Audio      | PipeWire + WirePlumber                                                    |
+| Filesystem | btrfs with subvolumes:`@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
+| Bootloader | GRUB (UEFI; BIOS planned)                                                 |
+| Installer  | interactive shell script now, Calamares later                             |
 
 The separate `@home` and `@pkg` subvolumes are what make a quick reinstall possible.
 The system subvolume can be recreated while your files and the package cache stay
@@ -37,14 +38,15 @@ untouched. On a slow connection, that means almost nothing has to be downloaded 
 
 ## Roadmap
 
-- [ ] **v1:** live ISO boots into labwc. The installer wipes a whole disk and installs
+- [ ]  **v1:** live ISO boots into labwc. The installer wipes a whole disk and installs
   PivOS (btrfs + GRUB). After a reboot you log in to labwc.
-- [ ] **v2:** optional layers (development, gaming, virtualization), graphical login
+- [ ]  **v2:** optional layers (development, gaming, virtualization), graphical login
   (greetd + ReGreet), Openbox X11 session, a boot animation.
-- [ ] Reinstall that keeps `@home` and the package cache, plus btrfs snapshots with
+- [ ]  v3: Reinstall that keeps @home, plus btrfs snapshots with
   rollback from the boot menu.
-- [ ] CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
-- [ ] Public release: BIOS support, keyboard/locale/timezone selection, own package
+- [ ]  v3-dev: The package cache.
+- [ ]  v4: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
+- [ ]  Public release: BIOS support, keyboard/locale/timezone selection, own package
   repository, branding, Calamares installer.
 
 ## Repository layout

@@ -1,4 +1,4 @@
-# X11 zaloha (session Openboxu, vybira se na login screenu)
+# X11 fallback (Openbox session, selected on the login screen)
 xorg-server
 xorg-xinit
 openbox

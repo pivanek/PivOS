@@ -1,4 +1,4 @@
-# Graficky login screen: greetd + ReGreet v kompositoru cage
+# Graphical login screen: greetd + ReGreet in the cage compositor
 greetd
 greetd-regreet
 cage

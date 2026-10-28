@@ -1,4 +1,4 @@
-# Zaklad cilove instalace (kernel a ucode resi instalacni skript)
+# Base of the installed system (CPU microcode is added by the installer)
 base
 linux
 linux-firmware
@@ -8,7 +8,7 @@ nano
 git
 btop
 firefox
-# Spravce souboru (lehky GTK) + automount USB
+# File manager (lightweight, GTK) + USB automount
 pcmanfm
 gvfs
 udisks2

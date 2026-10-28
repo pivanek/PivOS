@@ -1,4 +1,4 @@
-# Minimalni Wayland desktop: labwc (nastupce Openboxu)
+# Minimal Wayland desktop: labwc (Openbox-inspired)
 labwc
 waybar
 fuzzel
