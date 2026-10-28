@@ -9,8 +9,8 @@ set -euo pipefail
 # ---- settings ----
 HOSTNAME_DEFAULT=pivos              # offered when asking for the hostname
 TIMEZONE=Europe/Prague              # a file in /usr/share/zoneinfo
-  LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
-  KEYMAP=us                           # console keyboard layout
+LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
+KEYMAP=us                           # console keyboard layout
 MIN_DISK_GIB=16                     # smallest disk the installer accepts
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
@@ -31,6 +31,14 @@ check() {
   if "$@" >/dev/null 2>&1; then echo "OK"; else echo "FAILED"; die "$err"; fi
 }
 
+KEEP_CACHE=0
+for arg in "$@"; do
+  case $arg in
+    --keep-cache) KEEP_CACHE=1 ;;
+    *) die "unknown option: $arg (usage: sudo pivos-install [--keep-cache])" ;;
+  esac
+done
+
 # ---- checks: nothing is changed before all of them pass ----
 echo ">> Checking the environment"
 check "running as root" "run as root: sudo pivos-install" \
@@ -46,6 +54,12 @@ check "dotfiles ($SKEL_DIR)" "$SKEL_DIR is missing (was the ISO built with the c
   test -d "$SKEL_DIR"
 check "internet connection (archlinux.org)" "no internet connection (pacstrap downloads packages)" \
   curl -sfI --max-time 10 https://archlinux.org   # DNS + HTTPS like pacstrap, at most 10 s
+check "time zone $TIMEZONE exists" "unknown time zone $TIMEZONE (see /usr/share/zoneinfo)" \
+  test -f "/usr/share/zoneinfo/$TIMEZONE"
+for l in "${LOCALES[@]}"; do
+  check "locale $l exists" "unknown locale $l (see /usr/share/i18n/SUPPORTED)" \
+    grep -q "^$l UTF-8" /usr/share/i18n/SUPPORTED
+done
 
 # a previous (failed or test) run may have left the new system mounted
 if mountpoint -q /mnt; then
@@ -92,6 +106,28 @@ MODEL=$(lsblk -dno MODEL "$DISK" | xargs)   # xargs trims spaces; virtio disks h
 BIOSBOOT=$(part "$DISK" 1)
 ESP=$(part "$DISK" 2)
 ROOT=$(part "$DISK" 3)
+
+# --keep-cache needs the layout of a previous run: ESP + PivOS btrfs with @pkg
+has_pkg_cache() {
+  local top=/run/pivos-top found=1
+  [[ $(blkid -s LABEL -o value "$1") == pivos ]] || return 1
+  mkdir -p "$top"
+  mount -o ro "$1" "$top" || return 1
+  btrfs subvolume show "$top/@pkg" && found=0
+  umount "$top"
+  return $found
+}
+if (( KEEP_CACHE )); then
+  echo ">> Checking the previous installation for --keep-cache"
+  check "ESP $ESP exists" "$ESP does not exist, run without --keep-cache" \
+    test -b "$ESP"
+  check "PivOS btrfs with @pkg on $ROOT" "no previous PivOS installation on $ROOT, run without --keep-cache" \
+    has_pkg_cache "$ROOT"
+  ERASE_NOTE="will be ERASED, except the package cache @pkg (--keep-cache keeps the partitions)"
+else
+  ERASE_NOTE="will be COMPLETELY ERASED"
+fi
+
 # ---- other questions: everything is asked before the disk is touched ----
 echo
 read -rp "Hostname [$HOSTNAME_DEFAULT]: " HOST
@@ -117,24 +153,31 @@ read -rp "ALL data on $DISK will be erased. To confirm, type exactly '$DISK': " 
 [[ $CONFIRM == "$DISK" ]] || die "confirmation does not match, nothing was changed"
 
 # ---- partitions ----
-echo ">> Erasing $DISK and creating partitions"
-wipefs -af "$DISK"          # remove signatures of old partition tables and filesystems
-sgdisk --zap-all "$DISK"    # destroy GPT and MBR structures completely
-# -n number:start:size (0 = next free / rest of the disk), -t type, -c name
-sgdisk -n1:0:+1M   -t1:ef02 -c1:"BIOS boot" \
-       -n2:0:+512M -t2:ef00 -c2:ESP \
-       -n3:0:0     -t3:8300 -c3:PivOS \
-       "$DISK"
-partprobe "$DISK"           # tell the kernel about the new partition table
-udevadm settle              # wait until udev creates the partition device files
-for p in "$BIOSBOOT" "$ESP" "$ROOT"; do
-  [[ -b $p ]] || die "partition $p did not appear"
-  wipefs -aq "$p"           # old data at the same offsets could look like a filesystem
-done
+if (( KEEP_CACHE )); then
+  echo ">> --keep-cache: keeping the partitions and the btrfs on $ROOT"
+  echo ">> Formatting the ESP"
+  wipefs -aq "$ESP"
+  mkfs.fat -F32 -n EFI "$ESP"
+else
+  echo ">> Erasing $DISK and creating partitions"
+  wipefs -af "$DISK"          # remove signatures of old partition tables and filesystems
+  sgdisk --zap-all "$DISK"    # destroy GPT and MBR structures completely
+  # -n number:start:size (0 = next free / rest of the disk), -t type, -c name
+  sgdisk -n1:0:+1M   -t1:ef02 -c1:"BIOS boot" \
+         -n2:0:+512M -t2:ef00 -c2:ESP \
+         -n3:0:0     -t3:8300 -c3:PivOS \
+         "$DISK"
+  partprobe "$DISK"           # tell the kernel about the new partition table
+  udevadm settle              # wait until udev creates the partition device files
+  for p in "$BIOSBOOT" "$ESP" "$ROOT"; do
+    [[ -b $p ]] || die "partition $p did not appear"
+    wipefs -aq "$p"           # old data at the same offsets could look like a filesystem
+  done
 
-echo ">> Formatting"
-mkfs.fat -F32 -n EFI "$ESP"     # the BIOS boot partition stays unformatted, GRUB writes into it
-mkfs.btrfs -f -L pivos "$ROOT"
+  echo ">> Formatting"
+  mkfs.fat -F32 -n EFI "$ESP"     # the BIOS boot partition stays unformatted, GRUB writes into it
+  mkfs.btrfs -f -L pivos "$ROOT"
+fi
 
 # ---- btrfs subvolumes ----
 # subvolume:mount point; @ (the system) must be first, everything else is mounted inside it.
@@ -145,7 +188,17 @@ BTRFS_OPTS=noatime,compress=zstd   # no access-time writes, transparent compress
 echo ">> Creating btrfs subvolumes"
 mount "$ROOT" /mnt                 # top level of the filesystem
 for entry in "${SUBVOLS[@]}"; do
-  btrfs subvolume create "/mnt/${entry%%:*}"
+  sv=${entry%%:*}
+  # an existing subvolume means --keep-cache: keep @pkg, recreate the others empty
+  if [[ -e /mnt/$sv ]]; then
+    if [[ $sv == @pkg ]]; then
+      echo "Keeping '/mnt/$sv' ($(find "/mnt/$sv" -name '*.pkg.tar.zst' | wc -l) cached packages)"
+      continue
+    fi
+    # -R: also delete subvolumes nested inside (systemd creates e.g. /var/lib/machines)
+    btrfs subvolume delete -R "/mnt/$sv"
+  fi
+  btrfs subvolume create "/mnt/$sv"
 done
 umount /mnt
 
