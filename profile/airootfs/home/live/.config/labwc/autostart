@@ -1,3 +1,0 @@
-swaybg -c '#202428' >/dev/null 2>&1 &
-waybar >/dev/null 2>&1 &
-foot -e sh -c 'echo "Instalace: sudo pivos-install"; exec bash' >/dev/null 2>&1 &

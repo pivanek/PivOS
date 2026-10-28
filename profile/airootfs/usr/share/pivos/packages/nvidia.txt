@@ -1,5 +1,0 @@
-# Predpoklady pro NVIDIA 580xx z AUR (Pascal/Maxwell/Volta); samotny ovladac instaluje yay
-base-devel
-dkms
-linux-headers
-git

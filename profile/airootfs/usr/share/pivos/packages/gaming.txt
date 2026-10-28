@@ -1,5 +1,0 @@
-# Herni vrstva (instalator zapne multilib)
-# NVIDIA ovladac pro GTX 1070 (Pascal) zatim NENI - doplnit az po overeni nazvu balicku
-steam
-gamemode
-mangohud

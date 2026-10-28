@@ -1,7 +1,0 @@
-# Navic jen pro zivy system (ISO)
-sudo
-gptfdisk
-parted
-dosfstools
-e2fsprogs
-arch-install-scripts

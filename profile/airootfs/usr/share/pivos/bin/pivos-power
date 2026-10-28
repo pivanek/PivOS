@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-# Napajeci menu pro labwc (Wayland): Super+Escape
-choice=$(printf 'Logout\nReboot\nShutdown\nCancel\n' | fuzzel --dmenu -p 'Power: ') || exit 0
-case $choice in
-  Logout)   labwc --exit ;;
-  Reboot)   systemctl reboot ;;
-  Shutdown) systemctl poweroff ;;
-esac

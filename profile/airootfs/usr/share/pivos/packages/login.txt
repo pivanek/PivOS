@@ -1,4 +1,0 @@
-# Graficky login screen: greetd + ReGreet v kompositoru cage
-greetd
-greetd-regreet
-cage

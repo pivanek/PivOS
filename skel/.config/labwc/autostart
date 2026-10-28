@@ -1,2 +1,0 @@
-swaybg -c '#202428' >/dev/null 2>&1 &
-waybar >/dev/null 2>&1 &

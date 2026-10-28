@@ -1,6 +1,0 @@
-# Vyvojarska vrstva (jazyky radeji pres mise/rustup, ne pacman)
-base-devel
-neovim
-docker
-distrobox
-code
