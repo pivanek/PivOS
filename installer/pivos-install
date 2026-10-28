@@ -7,27 +7,151 @@ set -euo pipefail
 # ---- settings ----
 # shellcheck disable=SC2034  # used by the next steps of the installer
 {
-HOSTNAME_DEFAULT=pivos
-TIMEZONE=Europe/Prague
-LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
-KEYMAP=us                           # console keyboard layout
+  HOSTNAME_DEFAULT=pivos
+  TIMEZONE=Europe/Prague
+  LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
+  KEYMAP=us                           # console keyboard layout
 }
+MIN_DISK_GIB=16                     # smallest disk the installer accepts
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
 # ------------------
 
-die() { echo "CHYBA: $*" >&2; exit 1; }
+die() { echo "ERROR: $*" >&2; exit 1; }
 # yes/no question, the default is "no"
 yesno() { local a; read -rp "$1 [y/N]: " a; [[ $a == [yY] ]]; }
 # print packages from lists, without comments and empty lines
 read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
+# partition N of a disk: /dev/vda + 3 -> /dev/vda3, /dev/nvme0n1 + 3 -> /dev/nvme0n1p3
+part() { if [[ $1 == *[0-9] ]]; then echo "${1}p$2"; else echo "${1}$2"; fi; }
+# check "description" "error message" command...: prints the description, then OK,
+# or FAILED and exits with the error message
+check() {
+  local desc=$1 err=$2; shift 2
+  printf '  %-42s' "$desc"
+  if "$@" >/dev/null 2>&1; then echo "OK"; else echo "FAILED"; die "$err"; fi
+}
 
 # ---- checks: nothing is changed before all of them pass ----
-[[ $EUID -eq 0 ]] || die "spust jako root: sudo pivos-install"
+echo ">> Checking the environment"
+check "running as root" "run as root: sudo pivos-install" \
+  test "$EUID" -eq 0
 # /run/archiso exists only in the live ISO; protects the host from being wiped by mistake
-[[ -d /run/archiso ]] || die "instalator se spousti jen z live ISO PivOS"
-[[ -d /sys/firmware/efi/efivars ]] || die "system nebezi v UEFI rezimu (BIOS zatim neni podporovany)"
-[[ -d $PKG_DIR && -d $SKEL_DIR ]] || die "chybi $PKG_DIR nebo $SKEL_DIR (je ISO postavene z aktualniho build.sh?)"
-ping -c1 -W3 archlinux.org >/dev/null 2>&1 || die "neni pripojeni k internetu (pacstrap stahuje balicky)"
+check "running from the live ISO" "the installer only runs from the PivOS live ISO" \
+  test -d /run/archiso
+check "booted in UEFI mode" "the system is not booted in UEFI mode (BIOS is not supported yet)" \
+  test -d /sys/firmware/efi/efivars
+check "package lists ($PKG_DIR)" "$PKG_DIR is missing (was the ISO built with the current build.sh?)" \
+  test -d "$PKG_DIR"
+check "dotfiles ($SKEL_DIR)" "$SKEL_DIR is missing (was the ISO built with the current build.sh?)" \
+  test -d "$SKEL_DIR"
+check "internet connection (archlinux.org)" "no internet connection (pacstrap downloads packages)" \
+  curl -sfI --max-time 10 https://archlinux.org   # DNS + HTTPS like pacstrap, at most 10 s
 
-echo "Kontroly OK: root, live ISO, UEFI, seznamy balicku, internet."
+# a previous (failed or test) run may have left the new system mounted
+if mountpoint -q /mnt; then
+  echo ">> Unmounting /mnt left from a previous run"
+  umount -R /mnt || die "/mnt is still in use, close what uses it (fuser -vm /mnt) and try again"
+fi
+
+# ---- disk selection ----
+echo
+echo "Disks in this computer:"
+lsblk -d -e 7,11 -o NAME,SIZE,MODEL,TRAN   # whole disks only, without loop (7) and CD (11)
+echo
+read -rp "Disk to install to (e.g. vda, sda, nvme0n1): " DISK
+[[ -n $DISK ]] || die "no disk given"
+[[ $DISK == /dev/* ]] || DISK=/dev/$DISK
+
+# helpers for the disk checks below
+is_whole_disk() { [[ $(lsblk -dno TYPE "$1") == disk ]]; }
+# false if the disk holds the medium the live ISO was booted from (USB stick);
+# the medium is not mounted when booted from CD or with copytoram
+is_not_live_medium() {
+  local src
+  src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null) || return 0
+  [[ /dev/$(lsblk -no PKNAME "$src" 2>/dev/null) != "$1" ]]
+}
+is_unmounted() { [[ -z $(lsblk -no MOUNTPOINTS "$1" | tr -d '[:space:]') ]]; }
+
+echo ">> Checking $DISK"
+check "exists" "$DISK does not exist" \
+  test -b "$DISK"
+check "is a whole disk" "$DISK is not a whole disk (partition, CD or loop?)" \
+  is_whole_disk "$DISK"
+check "is not the live ISO medium" "$DISK is the medium the live ISO is running from" \
+  is_not_live_medium "$DISK"
+check "nothing on it is mounted" "something on $DISK is mounted, unmount it first (lsblk $DISK)" \
+  is_unmounted "$DISK"
+SIZE_GIB=$(( $(lsblk -bdno SIZE "$DISK") / 1024**3 ))
+check "size at least $MIN_DISK_GIB GiB (has $SIZE_GIB GiB)" "$DISK is too small" \
+  test "$SIZE_GIB" -ge "$MIN_DISK_GIB"
+
+MODEL=$(lsblk -dno MODEL "$DISK" | xargs)   # xargs trims spaces; virtio disks have no model
+
+# partitions that will be created
+BIOSBOOT=$(part "$DISK" 1)
+ESP=$(part "$DISK" 2)
+ROOT=$(part "$DISK" 3)
+
+# ---- plan + confirmation ----
+cat <<EOF
+
+Installation plan:
+  $DISK ($SIZE_GIB GiB${MODEL:+, $MODEL}) will be COMPLETELY ERASED
+    $BIOSBOOT  BIOS boot   1 MiB    (for future BIOS support)
+    $ESP  ESP FAT32   512 MiB  -> /efi
+    $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
+
+Current contents of the disk:
+$(lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK")
+
+EOF
+read -rp "ALL data on $DISK will be erased. To confirm, type exactly '$DISK': " CONFIRM
+[[ $CONFIRM == "$DISK" ]] || die "confirmation does not match, nothing was changed"
+
+# ---- partitions ----
+echo ">> Erasing $DISK and creating partitions"
+wipefs -af "$DISK"          # remove signatures of old partition tables and filesystems
+sgdisk --zap-all "$DISK"    # destroy GPT and MBR structures completely
+# -n number:start:size (0 = next free / rest of the disk), -t type, -c name
+sgdisk -n1:0:+1M   -t1:ef02 -c1:"BIOS boot" \
+       -n2:0:+512M -t2:ef00 -c2:ESP \
+       -n3:0:0     -t3:8300 -c3:PivOS \
+       "$DISK"
+partprobe "$DISK"           # tell the kernel about the new partition table
+udevadm settle              # wait until udev creates the partition device files
+for p in "$BIOSBOOT" "$ESP" "$ROOT"; do
+  [[ -b $p ]] || die "partition $p did not appear"
+  wipefs -aq "$p"           # old data at the same offsets could look like a filesystem
+done
+
+echo ">> Formatting"
+mkfs.fat -F32 -n EFI "$ESP"     # the BIOS boot partition stays unformatted, GRUB writes into it
+mkfs.btrfs -f -L pivos "$ROOT"
+
+# ---- btrfs subvolumes ----
+# subvolume:mount point; @ (the system) must be first, everything else is mounted inside it.
+# Separate subvolumes are left out of system snapshots and survive a reinstall of @.
+SUBVOLS=(@:/ @home:/home @log:/var/log @pkg:/var/cache/pacman/pkg @snapshots:/.snapshots)
+BTRFS_OPTS=noatime,compress=zstd   # no access-time writes, transparent compression
+
+echo ">> Creating btrfs subvolumes"
+mount "$ROOT" /mnt                 # top level of the filesystem
+for entry in "${SUBVOLS[@]}"; do
+  btrfs subvolume create "/mnt/${entry%%:*}"
+done
+umount /mnt
+
+echo ">> Mounting the new system to /mnt"
+for entry in "${SUBVOLS[@]}"; do
+  sv=${entry%%:*} dir=/mnt${entry#*:}
+  mkdir -p "$dir"
+  mount -o "$BTRFS_OPTS,subvol=$sv" "$ROOT" "$dir"
+done
+mkdir -p /mnt/efi
+mount "$ESP" /mnt/efi
+
+echo
+findmnt -R /mnt -o TARGET,SOURCE,FSTYPE,OPTIONS
+echo "Step 2.4 done: subvolumes created, new system mounted to /mnt. The installation continues in the next steps."
