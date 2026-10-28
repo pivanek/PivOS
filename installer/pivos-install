@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# PivOS installer v0.3 - jen UEFI. NIKDY nespoustet na ostrem disku bez testu ve VM!
+set -euo pipefail
+
+# ---- nastaveni (uprav pred buildem) ----
+HOSTNAME_DEFAULT="pivos"
+TIMEZONE="Europe/Prague"
+LOCALES=("en_US.UTF-8" "cs_CZ.UTF-8")
+LANG_DEFAULT="en_US.UTF-8"
+KEYMAP="us"
+PKG_DIR="/usr/share/pivos/packages"
+SKEL_DIR="/usr/share/pivos/skel"
+BIN_DIR="/usr/share/pivos/bin"
+PLY_DIR="/usr/share/pivos/plymouth/pivos"
+# ----------------------------------------
+
+die() { echo "CHYBA: $*" >&2; exit 1; }
+read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
+yesno() { local a; read -rp "$1 [y/N]: " a; [[ $a =~ ^[yY]$ ]]; }
+
+[[ $EUID -eq 0 ]] || die "spust jako root: sudo pivos-install"
+[[ -d /sys/firmware/efi/efivars ]] || die "system nebezi v UEFI rezimu (v0.1 nepodporuje BIOS)"
+ping -c1 -W3 archlinux.org >/dev/null 2>&1 || die "bez internetu pacstrap nefunguje"
+
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+echo
+echo "1) Cely disk  (SMAZE VSE na disku, vytvori ESP + root)"
+echo "2) Existujici oddily (formatuje jen root; ESP a /home zustanou)"
+read -rp "Volba [1/2]: " MODE
+
+part() { [[ $1 == *[0-9] ]] && echo "${1}p$2" || echo "${1}$2"; }
+
+if [[ $MODE == 1 ]]; then
+  read -rp "Disk (napr. /dev/sda, /dev/nvme0n1): " DISK
+  [[ -b $DISK ]] || die "$DISK neni blokove zarizeni"
+  echo "VAROVANI: vse na $DISK bude smazano."
+  read -rp "Pro potvrzeni napis presny nazev disku: " C
+  [[ $C == "$DISK" ]] || die "potvrzeni nesedi"
+  umount -R /mnt 2>/dev/null || true
+  wipefs -af "$DISK"
+  sgdisk --zap-all "$DISK"
+  sgdisk -n1:0:+1GiB -t1:ef00 -c1:ESP -n2:0:0 -t2:8300 -c2:root "$DISK"
+  partprobe "$DISK"; udevadm settle
+  ESP=$(part "$DISK" 1); ROOT=$(part "$DISK" 2); HOME_PART=""
+  mkfs.fat -F32 "$ESP"
+  mkfs.ext4 -F "$ROOT"
+elif [[ $MODE == 2 ]]; then
+  read -rp "ESP oddil (napr. /dev/sda1): " ESP
+  read -rp "Root oddil (bude NAFORMATOVAN): " ROOT
+  read -rp "Home oddil (nechat prazdne = bez, NEFORMATUJE se): " HOME_PART
+  for p in "$ESP" "$ROOT"; do [[ -b $p ]] || die "$p neni blokove zarizeni"; done
+  [[ -z $HOME_PART || -b $HOME_PART ]] || die "$HOME_PART neni blokove zarizeni"
+  echo "ESP: $ESP | root (format): $ROOT | home: ${HOME_PART:-zadny}"
+  read -rp "Pro potvrzeni napis ano: " C; [[ $C == ano ]] || die "zruseno"
+  umount -R /mnt 2>/dev/null || true
+  yesno "Zformatovat i ESP?" && mkfs.fat -F32 "$ESP"
+  mkfs.ext4 -F "$ROOT"
+else
+  die "neplatna volba"
+fi
+
+mount "$ROOT" /mnt
+mkdir -p /mnt/boot && mount "$ESP" /mnt/boot
+if [[ -n $HOME_PART ]]; then mkdir -p /mnt/home && mount "$HOME_PART" /mnt/home; fi
+# cache balicku na /home oddilu (prezije reinstalaci v rezimu 2; pri pomalem internetu setri stahovani)
+if [[ -n $HOME_PART ]]; then
+  mkdir -p /mnt/home/.pivos-pkgcache /mnt/var/cache/pacman/pkg
+  mount --bind /mnt/home/.pivos-pkgcache /mnt/var/cache/pacman/pkg
+fi
+
+read -rp "Hostname [$HOSTNAME_DEFAULT]: " HN; HN=${HN:-$HOSTNAME_DEFAULT}
+read -rp "Uzivatelske jmeno: " USERNAME; [[ -n $USERNAME ]] || die "prazdne jmeno"
+DEV=n; GAME=n; VM=n; LOGIN=n; PLY=n; NV=n
+yesno "Nainstalovat dev balicky?" && DEV=y
+yesno "Nainstalovat herni balicky (steam...)?" && GAME=y
+yesno "Nainstalovat virtualizaci (qemu, virt-manager)?" && VM=y
+read -rp "Graficky login screen (greetd)? [Y/n]: " A; [[ $A =~ ^[nN]$ ]] || LOGIN=y
+yesno "Boot screen (plymouth, upravuje initramfs - zkusit nejdriv ve VM)?" && PLY=y
+if lspci 2>/dev/null | grep -qi nvidia; then
+  read -rp "Nalezena NVIDIA. Ovladac 580xx (jen Pascal/Maxwell/Volta, AUR pres yay)? [Y/n]: " A; [[ $A =~ ^[nN]$ ]] || NV=y
+else
+  yesno "NVIDIA nenalezena. Presto nainstalovat ovladac 580xx (jen Pascal/Maxwell/Volta)?" && NV=y
+fi
+
+mapfile -t PKGS < <(read_list "$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "$PKG_DIR/x11.txt")
+[[ $DEV == y ]] && mapfile -t -O "${#PKGS[@]}" PKGS < <(read_list "$PKG_DIR/dev.txt")
+if [[ $LOGIN == y ]]; then mapfile -t -O "${#PKGS[@]}" PKGS < <(read_list "$PKG_DIR/login.txt"); fi
+if [[ $PLY == y ]]; then mapfile -t -O "${#PKGS[@]}" PKGS < <(read_list "$PKG_DIR/plymouth.txt"); fi
+if [[ $NV == y ]]; then mapfile -t -O "${#PKGS[@]}" PKGS < <(read_list "$PKG_DIR/nvidia.txt"); fi
+if [[ $VM == y ]]; then mapfile -t -O "${#PKGS[@]}" PKGS < <(read_list "$PKG_DIR/vm.txt"); fi
+grep -qi GenuineIntel /proc/cpuinfo && { PKGS+=(intel-ucode); UCODE=intel-ucode; }
+grep -qi AuthenticAMD /proc/cpuinfo && { PKGS+=(amd-ucode);   UCODE=amd-ucode; }
+UCODE=${UCODE:-}
+
+pacstrap -K /mnt "${PKGS[@]}"
+genfstab -U /mnt >> /mnt/etc/fstab
+# bind mount cache se nesmi dostat do fstab cileoveho systemu
+sed -i '\|/var/cache/pacman/pkg|d' /mnt/etc/fstab
+
+# skel (konfigurace labwc) pro noveho uzivatele
+cp -a "$SKEL_DIR"/. /mnt/etc/skel/
+install -Dm755 "$BIN_DIR/pivos-power" /mnt/usr/local/bin/pivos-power
+
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+arch-chroot /mnt hwclock --systohc || true
+for l in "${LOCALES[@]}"; do sed -i "s/^#\(${l} UTF-8\)/\1/" /mnt/etc/locale.gen; done
+arch-chroot /mnt locale-gen
+echo "LANG=$LANG_DEFAULT" > /mnt/etc/locale.conf
+echo "KEYMAP=$KEYMAP"     > /mnt/etc/vconsole.conf
+echo "$HN"                > /mnt/etc/hostname
+PLY_OPTS=""
+NV_OPTS=""
+[[ $NV == y ]] && NV_OPTS=" nvidia-drm.modeset=1"
+if [[ $PLY == y ]]; then
+  if [[ -f $PLY_DIR/pivos.script ]]; then
+    mkdir -p /mnt/usr/share/plymouth/themes
+    cp -a "$PLY_DIR" /mnt/usr/share/plymouth/themes/pivos
+    arch-chroot /mnt plymouth-set-default-theme pivos
+  fi
+  sed -i '/^HOOKS=/ s/\budev\b/udev plymouth/' /mnt/etc/mkinitcpio.conf
+  arch-chroot /mnt mkinitcpio -P
+  PLY_OPTS=" quiet splash"
+fi
+
+sed -i 's/^# \(%wheel ALL=(ALL:ALL) ALL\)/\1/' /mnt/etc/sudoers
+arch-chroot /mnt useradd -m -G wheel,video,audio,input -s /bin/bash "$USERNAME"
+echo "Heslo pro $USERNAME:"
+arch-chroot /mnt passwd "$USERNAME"
+arch-chroot /mnt passwd -l root
+arch-chroot /mnt systemctl enable NetworkManager
+arch-chroot /mnt systemctl enable systemd-timesyncd.service fstrim.timer
+if [[ $LOGIN == y ]]; then
+  mkdir -p /mnt/etc/greetd
+  cat > /mnt/etc/greetd/config.toml <<EOG
+[terminal]
+vt = 1
+
+[default_session]
+command = "cage -s -- regreet"
+user = "greeter"
+EOG
+  arch-chroot /mnt systemctl enable greetd.service
+fi
+if [[ $VM == y ]]; then
+  arch-chroot /mnt usermod -aG libvirt "$USERNAME"
+  arch-chroot /mnt systemctl enable libvirtd.service
+fi
+
+# bootloader: systemd-boot, kernel na ESP v /boot
+arch-chroot /mnt bootctl install || arch-chroot /mnt bootctl install --no-variables
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
+mkdir -p /mnt/boot/loader/entries
+cat > /mnt/boot/loader/loader.conf <<EOT
+default pivos.conf
+timeout 3
+console-mode max
+EOT
+{
+  echo "title   PivOS"
+  echo "linux   /vmlinuz-linux"
+  [[ -n $UCODE ]] && echo "initrd  /$UCODE.img"
+  echo "initrd  /initramfs-linux.img"
+  echo "options root=UUID=$ROOT_UUID rw${PLY_OPTS}${NV_OPTS}"
+} > /mnt/boot/loader/entries/pivos.conf
+
+if [[ $NV == y ]]; then
+  # AUR ovladac pres yay-bin; yay jede pod uzivatelem, proto docasne NOPASSWD sudo
+  NV_PKGS=(nvidia-580xx-dkms nvidia-580xx-utils nvidia-580xx-settings)
+  if [[ $GAME == y ]]; then
+    sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /mnt/etc/pacman.conf
+    arch-chroot /mnt pacman -Sy --noconfirm
+    NV_PKGS+=(lib32-nvidia-580xx-utils)
+  fi
+  echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > /mnt/etc/sudoers.d/99-pivos-tmp
+  chmod 440 /mnt/etc/sudoers.d/99-pivos-tmp
+  arch-chroot /mnt sudo -u "$USERNAME" bash -c \
+    'cd /tmp && rm -rf yay-bin && git clone https://aur.archlinux.org/yay-bin.git && cd yay-bin && makepkg -si --noconfirm && yay -S --noconfirm --needed "$@"' _ "${NV_PKGS[@]}" \
+    || echo "VAROVANI: instalace NVIDIA ovladace selhala; po startu zkus: yay -S ${NV_PKGS[*]}"
+  rm -f /mnt/etc/sudoers.d/99-pivos-tmp
+fi
+
+if [[ $GAME == y ]]; then
+  sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /mnt/etc/pacman.conf
+  mapfile -t GP < <(read_list "$PKG_DIR/gaming.txt")
+  arch-chroot /mnt pacman -Sy --needed "${GP[@]}"
+fi
+
+umount -R /mnt
+echo "Hotovo. Vyndej ISO a restartuj (reboot)."

@@ -1,0 +1,2 @@
+setxkbmap us &
+xsetroot -solid '#202428' &

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=PivOS
+Description=PivOS boot animation
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/pivos
+ScriptFile=/usr/share/plymouth/themes/pivos/pivos.script

@@ -1,0 +1,7 @@
+# Virtualizace (QEMU/KVM + virt-manager); instalator zapne libvirtd
+qemu-desktop
+libvirt
+virt-manager
+dnsmasq
+edk2-ovmf
+swtpm

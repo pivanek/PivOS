@@ -1,0 +1,7 @@
+# X11 zaloha (session Openboxu, vybira se na login screenu)
+xorg-server
+xorg-xinit
+openbox
+xterm
+xorg-xsetroot
+xorg-setxkbmap

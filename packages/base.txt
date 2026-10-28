@@ -1,0 +1,14 @@
+# Zaklad cilove instalace (kernel a ucode resi instalacni skript)
+base
+linux
+linux-firmware
+networkmanager
+sudo
+nano
+git
+btop
+firefox
+# Spravce souboru (lehky GTK) + automount USB
+pcmanfm
+gvfs
+udisks2

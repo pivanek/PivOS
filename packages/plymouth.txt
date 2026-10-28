@@ -1,0 +1,2 @@
+# Boot screen (volitelne)
+plymouth
