@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail # exit on error, unset variable or failed pipe
 
-die() { echo "CHYBA: $*" >&2; exit 1; }
+die() { echo "ERROR: $*" >&2; exit 1; }
 # print packages from lists, without comments and empty lines
 read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
 
@@ -9,12 +9,12 @@ FAST=0 # --fast: quicker test build (zstd instead of xz, bigger ISO)
 for arg in "$@"; do
   case $arg in
     --fast) FAST=1 ;;
-    *) die "neznamy parametr: $arg (pouziti: sudo ./build.sh [--fast])" ;;
+    *) die "unknown option: $arg (usage: sudo ./build.sh [--fast])" ;;
   esac
 done
 
-[[ $EUID -eq 0 ]] || die "spust jako root: sudo ./build.sh"
-command -v mkarchiso >/dev/null || die "chybi archiso: sudo pacman -S archiso"
+[[ $EUID -eq 0 ]] || die "run as root: sudo ./build.sh"
+command -v mkarchiso >/dev/null || die "archiso is missing: sudo pacman -S archiso"
 
 SRC=$(cd "$(dirname "$0")" && pwd)       # PivOS repo
 RELENG=/usr/share/archiso/configs/releng # template, never modified
@@ -24,7 +24,7 @@ OUT=$SRC/out
 AIR=$BUILD/airootfs                      # = root of the live system
 
 # 0) check package lists; prints bad packages and stops the build
-"$SRC/tools/check_packages.sh" || die "build zastaven, oprav seznamy balicku"
+"$SRC/tools/check_packages.sh" || die "build stopped, fix the package lists"
 
 # 1) clean copy of releng
 rm -rf "$BUILD" "$WORK"
@@ -40,13 +40,13 @@ sed -i -e 's|^iso_name=.*|iso_name="pivos"|' \
 # test builds: compressing the live system with xz is the slowest part of the build
 # (squashfs of the live system + initramfs, releng uses xz -9e for it)
 if (( FAST )); then
-  echo ">> Rezim: --fast (zstd, vetsi ISO)"
+  echo ">> Mode: --fast (zstd, bigger ISO)"
   sed -i "s|^airootfs_image_tool_options=.*|airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '3' '-b' '1M')|" \
     "$BUILD/profiledef.sh"
   sed -i -e 's|^COMPRESSION=.*|COMPRESSION="zstd"|' -e 's|^COMPRESSION_OPTIONS=.*|COMPRESSION_OPTIONS=(-3)|' \
     "$AIR/etc/mkinitcpio.conf.d/archiso.conf"
 else
-  echo ">> Rezim: finalni (xz, mensi ISO, pomalejsi; pro test: --fast)"
+  echo ">> Mode: final (xz, smaller ISO, slower; for testing: --fast)"
 fi
 
 # 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
@@ -73,7 +73,7 @@ ln -sf /dev/null "$AIR/etc/systemd/system/systemd-loop@.service"
 # autologin on tty1: root -> live
 AUTOLOGIN=$AIR/etc/systemd/system/getty@tty1.service.d/autologin.conf
 sed -i 's/--autologin root/--autologin live/' "$AUTOLOGIN"
-grep -q -- '--autologin live' "$AUTOLOGIN" || die "autologin se nepodarilo prepsat (zmenil se releng?)"
+grep -q -- '--autologin live' "$AUTOLOGIN" || die "failed to change autologin (did releng change?)"
 
 # home of the live user = our skel
 mkdir -p "$AIR/home/live"
@@ -97,4 +97,4 @@ rm -f "$OUT"/pivos-*.iso
 mkarchiso -v -w "$WORK" -o "$OUT" "$BUILD"
 # give out/ to whoever ran sudo (otherwise it could only be deleted with sudo)
 chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
-echo "Hotovo: $(ls "$OUT"/pivos-*.iso)"
+echo "Done: $(ls "$OUT"/pivos-*.iso)"
