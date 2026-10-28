@@ -307,4 +307,30 @@ arch-chroot /mnt passwd -l root                 # no root login; administration 
 echo
 arch-chroot /mnt id "$NEW_USER"
 find "/mnt/home/$NEW_USER" -mindepth 1 -maxdepth 3 -printf '  ~/%P\n' | sort
-echo "Step 2.7 done: user $NEW_USER created. The installation continues in the next steps."
+
+# ---- services ----
+echo ">> Enabling services"
+# NetworkManager: network, systemd-timesyncd: time sync, fstrim.timer: weekly TRIM for SSDs
+arch-chroot /mnt systemctl enable NetworkManager.service systemd-timesyncd.service fstrim.timer
+
+# ---- bootloader ----
+echo ">> Installing GRUB"
+# name shown in the boot menu ("PivOS" instead of "Arch")
+sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="PivOS"/' /mnt/etc/default/grub
+grep -q '^GRUB_DISTRIBUTOR="PivOS"' /mnt/etc/default/grub || die "failed to set GRUB_DISTRIBUTOR"
+# --removable puts GRUB to the fallback path EFI/BOOT/BOOTX64.EFI, which every UEFI
+# firmware boots even without a boot entry (some firmwares and VMs forget entries)
+arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --removable
+# a regular "PivOS" boot entry in the UEFI firmware (NVRAM)
+arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=PivOS \
+  || echo "WARNING: could not create the UEFI boot entry, the fallback loader will be used"
+# finds the kernel, initramfs and microcode in /boot; adds rootflags=subvol=@ for btrfs
+arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
+
+# ---- finish ----
+echo ">> Unmounting the new system"
+stop_mnt_processes
+umount -R /mnt
+
+echo
+echo "PivOS is installed on $DISK. Remove the ISO from the (virtual) drive and reboot: reboot"
