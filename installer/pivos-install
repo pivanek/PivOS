@@ -61,9 +61,27 @@ for l in "${LOCALES[@]}"; do
     grep -q "^$l UTF-8" /usr/share/i18n/SUPPORTED
 done
 
+# stop processes that keep /mnt busy:
+# - pacstrap -K runs pacman-key from the live system with --gpgdir /mnt/etc/pacman.d/gnupg,
+#   which leaves gpg-agent (and dirmngr, keyboxd) running with files open in /mnt
+# - processes left inside the new system (root directory /mnt), e.g. from arch-chroot
+stop_mnt_processes() {
+  local p
+  if [[ -d /mnt/etc/pacman.d/gnupg ]]; then
+    gpgconf --homedir /mnt/etc/pacman.d/gnupg --kill all 2>/dev/null || true
+  fi
+  for p in /proc/[0-9]*; do
+    if [[ $(readlink "$p/root" 2>/dev/null) == /mnt ]]; then
+      kill "${p#/proc/}" 2>/dev/null || true   # it may have exited in the meantime
+    fi
+  done
+  sleep 1
+}
+
 # a previous (failed or test) run may have left the new system mounted
 if mountpoint -q /mnt; then
   echo ">> Unmounting /mnt left from a previous run"
+  stop_mnt_processes
   umount -R /mnt || die "/mnt is still in use, close what uses it (fuser -vm /mnt) and try again"
 fi
 
@@ -124,8 +142,10 @@ if (( KEEP_CACHE )); then
   check "PivOS btrfs with @pkg on $ROOT" "no previous PivOS installation on $ROOT, run without --keep-cache" \
     has_pkg_cache "$ROOT"
   ERASE_NOTE="will be ERASED, except the package cache @pkg (--keep-cache keeps the partitions)"
+  CONFIRM_NOTE="All data on $DISK except the package cache @pkg will be erased."
 else
   ERASE_NOTE="will be COMPLETELY ERASED"
+  CONFIRM_NOTE="ALL data on $DISK will be erased."
 fi
 
 # ---- other questions: everything is asked before the disk is touched ----
@@ -161,7 +181,7 @@ Current contents of the disk:
 $(lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK")
 
 EOF
-read -rp "ALL data on $DISK will be erased. To confirm, type exactly '$DISK': " CONFIRM
+read -rp "$CONFIRM_NOTE To confirm, type exactly '$DISK': " CONFIRM
 [[ $CONFIRM == "$DISK" ]] || die "confirmation does not match, nothing was changed"
 
 # ---- partitions ----
@@ -233,6 +253,7 @@ if grep -q AuthenticAMD /proc/cpuinfo; then PKGS+=(amd-ucode); fi
 echo ">> Installing ${#PKGS[@]} packages to /mnt (pacstrap)"
 # -K: create a fresh pacman keyring in the new system instead of copying the live one
 pacstrap -K /mnt "${PKGS[@]}"
+stop_mnt_processes   # gpg-agent/dirmngr started by the keyring setup
 
 # ---- fstab ----
 echo ">> Generating /etc/fstab"
