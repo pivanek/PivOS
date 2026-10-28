@@ -2,6 +2,11 @@
 base
 linux
 linux-firmware
+# Filesystem tools and bootloader (btrfs root, GRUB on UEFI)
+btrfs-progs
+grub
+efibootmgr
+# System
 networkmanager
 sudo
 nano

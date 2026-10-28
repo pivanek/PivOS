@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # PivOS installer v1: wipes a whole disk and installs PivOS (UEFI, btrfs, GRUB).
-# Run it in the live ISO: sudo pivos-install
+# Run it in the live ISO: sudo pivos-install [--keep-cache]
+#   --keep-cache  for testing: reuse the PivOS btrfs from a previous run and keep only
+#                 its package cache (@pkg), so packages are not downloaded again
 # WARNING: erases the selected disk. Test it in a virtual machine first.
 set -euo pipefail
 
 # ---- settings ----
-# shellcheck disable=SC2034  # used by the next steps of the installer
-{
-  HOSTNAME_DEFAULT=pivos
-  TIMEZONE=Europe/Prague
+HOSTNAME_DEFAULT=pivos              # offered when asking for the hostname
+TIMEZONE=Europe/Prague              # a file in /usr/share/zoneinfo
   LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
   KEYMAP=us                           # console keyboard layout
-}
 MIN_DISK_GIB=16                     # smallest disk the installer accepts
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
@@ -93,15 +92,22 @@ MODEL=$(lsblk -dno MODEL "$DISK" | xargs)   # xargs trims spaces; virtio disks h
 BIOSBOOT=$(part "$DISK" 1)
 ESP=$(part "$DISK" 2)
 ROOT=$(part "$DISK" 3)
+# ---- other questions: everything is asked before the disk is touched ----
+echo
+read -rp "Hostname [$HOSTNAME_DEFAULT]: " HOST
+HOST=${HOST:-$HOSTNAME_DEFAULT}
+# letters, digits and dashes, not starting with a dash, at most 63 characters
+[[ $HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || die "invalid hostname: $HOST"
 
 # ---- plan + confirmation ----
 cat <<EOF
 
 Installation plan:
-  $DISK ($SIZE_GIB GiB${MODEL:+, $MODEL}) will be COMPLETELY ERASED
+  $DISK ($SIZE_GIB GiB${MODEL:+, $MODEL}) $ERASE_NOTE
     $BIOSBOOT  BIOS boot   1 MiB    (for future BIOS support)
     $ESP  ESP FAT32   512 MiB  -> /efi
     $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
+  Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
 
 Current contents of the disk:
 $(lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK")
@@ -152,6 +158,46 @@ done
 mkdir -p /mnt/efi
 mount "$ESP" /mnt/efi
 
+# ---- packages ----
+mapfile -t PKGS < <(read_list "$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt")
+(( ${#PKGS[@]} > 0 )) || die "no packages found in $PKG_DIR"
+# CPU microcode updates (loaded by the bootloader before the kernel)
+if grep -q GenuineIntel /proc/cpuinfo; then PKGS+=(intel-ucode); fi
+if grep -q AuthenticAMD /proc/cpuinfo; then PKGS+=(amd-ucode); fi
+
+echo ">> Installing ${#PKGS[@]} packages to /mnt (pacstrap)"
+# -K: create a fresh pacman keyring in the new system instead of copying the live one
+pacstrap -K /mnt "${PKGS[@]}"
+
+# ---- fstab ----
+echo ">> Generating /etc/fstab"
+genfstab -U /mnt > /mnt/etc/fstab   # -U: identify filesystems by UUID
+# genfstab writes subvolid= next to subvol=; after restoring a snapshot @ gets a new id
+# and the system would not boot, so mount subvolumes by name only
+sed -i -E 's/,subvolid=[0-9]+//; s/subvolid=[0-9]+,//' /mnt/etc/fstab
+! grep -q subvolid /mnt/etc/fstab || die "failed to remove subvolid= from /mnt/etc/fstab"
+
+# ---- system settings ----
+# arch-chroot runs a command inside the new system (/mnt becomes its /)
+echo ">> Time zone: $TIMEZONE"
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+arch-chroot /mnt hwclock --systohc   # hardware clock in UTC, creates /etc/adjtime
+
+echo ">> Locales: ${LOCALES[*]}"
+for l in "${LOCALES[@]}"; do
+  # locale.gen lists all locales commented out: "#en_US.UTF-8 UTF-8"
+  sed -i "s/^#$l UTF-8/$l UTF-8/" /mnt/etc/locale.gen
+  grep -q "^$l UTF-8" /mnt/etc/locale.gen || die "failed to enable $l in /mnt/etc/locale.gen"
+done
+arch-chroot /mnt locale-gen
+echo "LANG=${LOCALES[0]}" > /mnt/etc/locale.conf
+
+echo ">> Console keyboard: $KEYMAP, hostname: $HOST"
+echo "KEYMAP=$KEYMAP" > /mnt/etc/vconsole.conf
+echo "$HOST" > /mnt/etc/hostname
+
 echo
-findmnt -R /mnt -o TARGET,SOURCE,FSTYPE,OPTIONS
-echo "Step 2.4 done: subvolumes created, new system mounted to /mnt. The installation continues in the next steps."
+for f in localtime locale.conf vconsole.conf hostname; do
+  printf '  /etc/%-14s %s\n' "$f" "$(if [[ -L /mnt/etc/$f ]]; then readlink "/mnt/etc/$f"; else cat "/mnt/etc/$f"; fi)"
+done
+echo "Step 2.6 done: time zone, locale, keyboard and hostname set. The installation continues in the next steps."
