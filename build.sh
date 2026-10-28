@@ -78,6 +78,10 @@ grep -q -- '--autologin live' "$AUTOLOGIN" || die "failed to change autologin (d
 # home of the live user = our skel
 mkdir -p "$AIR/home/live"
 cp -a "$SRC/skel/." "$AIR/home/live/"
+# live ISO only (not in skel): open a terminal with a hint how to start the installer
+cat >> "$AIR/home/live/.config/labwc/autostart" <<'EOF'
+foot -e sh -c 'echo "Welcome to PivOS live. To install PivOS, run: sudo pivos-install"; echo; exec bash' >/dev/null 2>&1 &
+EOF
 
 # 5) installer + the data it installs from (package lists, skel for the new user)
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
