@@ -25,7 +25,7 @@ classic floating-window Wayland desktop.**
 
 | Part       | Choice                                                                    |
 | ---------- | ------------------------------------------------------------------------- |
-| Base       | Arch Linux, built with the official `archiso` (`releng` profile)           |
+| Base       | Arch Linux, built with the official`archiso` (`releng` profile)           |
 | Desktop    | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
 | Audio      | PipeWire + WirePlumber                                                    |
 | Filesystem | btrfs with subvolumes: `@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
