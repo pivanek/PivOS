@@ -6,10 +6,12 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 read_list() { grep -hvE '^\s*(#|$)' "$@" || true; }
 
 FAST=0 # --fast: quicker test build (zstd instead of xz, bigger ISO)
+DEV=0  # --dev: ISO for testing in a VM (shared clipboard, installer keeps the package cache)
 for arg in "$@"; do
   case $arg in
     --fast) FAST=1 ;;
-    *) die "unknown option: $arg (usage: sudo ./build.sh [--fast])" ;;
+    --dev)  DEV=1 ;;
+    *) die "unknown option: $arg (usage: sudo ./build.sh [--fast] [--dev])" ;;
   esac
 done
 
@@ -48,9 +50,18 @@ if (( FAST )); then
 else
   echo ">> Mode: final (xz, smaller ISO, slower; for testing: --fast)"
 fi
+# dev builds get their own name so they are not mistaken for a release
+if (( DEV )); then
+  echo ">> Mode: --dev (VM guest tools, installer keeps the package cache)"
+  sed -i -e 's|^iso_name=.*|iso_name="pivos-dev"|' \
+         -e 's|^iso_application=.*|iso_application="PivOS Live/Install (dev)"|' \
+         "$BUILD/profiledef.sh"
+fi
 
 # 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
-{ cat "$RELENG/packages.x86_64"; read_list "$SRC/packages/desktop.txt" "$SRC/packages/live.txt"; } \
+LIVE_LISTS=("$SRC/packages/desktop.txt" "$SRC/packages/live.txt")
+if (( DEV )); then LIVE_LISTS+=("$SRC/packages/vm-guest.txt"); fi
+{ cat "$RELENG/packages.x86_64"; read_list "${LIVE_LISTS[@]}"; } \
   | grep -vx modemmanager | sort -u > "$BUILD/packages.x86_64"
 # releng also enables ModemManager; without the package these links would point nowhere
 rm -f "$AIR/etc/systemd/system/multi-user.target.wants/ModemManager.service" \
@@ -82,11 +93,18 @@ cp -a "$SRC/skel/." "$AIR/home/live/"
 cat >> "$AIR/home/live/.config/labwc/autostart" <<'EOF'
 foot -e sh -c 'echo "Welcome to PivOS live. To install PivOS, run: sudo pivos-install"; echo; exec bash' >/dev/null 2>&1 &
 EOF
+if (( DEV )); then
+  # shared clipboard with the host; the system daemon spice-vdagentd is started by udev
+  # when the SPICE channel exists, this is the per-session agent (works through Xwayland)
+  echo 'spice-vdagent >/dev/null 2>&1 &' >> "$AIR/home/live/.config/labwc/autostart"
+fi
 
 # 5) installer + the data it installs from (package lists, skel for the new user)
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
 cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
 cp -a "$SRC/packages" "$SRC/skel" "$AIR/usr/share/pivos/"
+# marker for the installer: dev features (keep the package cache, VM guest tools)
+if (( DEV )); then echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"; fi
 
 # 6) owner and permissions (mkarchiso drops them when copying airootfs)
 # "/home/live/" with a trailing slash = recursive; X = executable only for directories, not files

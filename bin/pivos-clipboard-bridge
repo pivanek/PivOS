@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Dev builds only: copies text between the Wayland clipboard (labwc) and the X11
+# clipboard (Xwayland), in both directions.
+# spice-vdagent shares the clipboard with the VM host but talks only to X11, and labwc
+# passes the clipboard between X11 and Wayland only for a focused X11 window, which
+# spice-vdagent does not have.
+# Started from the labwc autostart, after spice-vdagent.
+set -u
+
+if [[ ${1:-} == --to-x ]]; then
+  # called by wl-paste --watch with the new Wayland clipboard on stdin
+  data=$(cat)
+  # skip empty and unchanged text; the unchanged check also stops the two
+  # directions from copying the same text back and forth forever
+  [[ -n $data && $data != "$(xclip -selection clipboard -o 2>/dev/null)" ]] || exit 0
+  printf '%s' "$data" | xclip -selection clipboard
+  exit 0
+fi
+
+# Wayland -> X11: wl-paste runs this script with --to-x on every clipboard change
+wl-paste --type text --watch "$0" --to-x &
+
+# X11 -> Wayland: clipnotify waits until an X11 selection changes, then exits
+while clipnotify; do
+  data=$(xclip -selection clipboard -o 2>/dev/null) || continue
+  [[ -n $data && $data != "$(wl-paste --type text --no-newline 2>/dev/null)" ]] || continue
+  printf '%s' "$data" | wl-copy --type text/plain
+done

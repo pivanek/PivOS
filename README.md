@@ -88,6 +88,7 @@ You need an Arch-based host with `archiso`, and a UEFI virtual machine for testi
 ```
 sudo ./build.sh            # final ISO in out/ (xz compression, smaller, slower)
 sudo ./build.sh --fast     # test build (zstd compression, bigger, much faster)
+sudo ./build.sh --fast --dev  # VM test build: shared clipboard, the installer keeps the package cache
 ```
 
 Boot the ISO in the VM. A terminal opens with the hint to run the installer:

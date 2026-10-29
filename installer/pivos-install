@@ -2,9 +2,9 @@
 # PivOS installer: installs PivOS to a whole disk (UEFI, btrfs, GRUB).
 # If the disk already holds PivOS, it offers a reinstall that replaces the system
 # and keeps /home and the package cache.
-# Run it in the live ISO: sudo pivos-install [--keep-cache]
-#   --keep-cache  for testing: reuse the PivOS btrfs from a previous run and keep only
-#                 its package cache (@pkg), so packages are not downloaded again
+# Run it in the live ISO: sudo pivos-install
+# In a dev ISO (build.sh --dev) it also installs VM guest tools, keeps the package
+# cache and offers a fresh install that keeps only the cache (faster testing).
 # WARNING: erases the selected disk. Test it in a virtual machine first.
 set -euo pipefail
 
@@ -33,13 +33,9 @@ check() {
   if "$@" >/dev/null 2>&1; then echo "OK"; else echo "FAILED"; die "$err"; fi
 }
 
-KEEP_CACHE=0
-for arg in "$@"; do
-  case $arg in
-    --keep-cache) KEEP_CACHE=1 ;;
-    *) die "unknown option: $arg (usage: sudo pivos-install [--keep-cache])" ;;
-  esac
-done
+(( $# == 0 )) || die "unknown option: $1 (usage: sudo pivos-install)"
+DEV=0
+if [[ -f $DEV_MARKER ]]; then DEV=1; fi
 
 # ---- checks: nothing is changed before all of them pass ----
 echo ">> Checking the environment"
@@ -62,6 +58,7 @@ for l in "${LOCALES[@]}"; do
   check "locale $l exists" "unknown locale $l (see /usr/share/i18n/SUPPORTED)" \
     grep -q "^$l UTF-8" /usr/share/i18n/SUPPORTED
 done
+if (( DEV )); then echo ">> Dev ISO: VM guest tools, the package cache is kept"; fi
 
 # stop processes that keep /mnt busy:
 # - pacstrap -K runs pacman-key from the live system with --gpgdir /mnt/etc/pacman.d/gnupg,
@@ -147,21 +144,20 @@ find_pivos() {
 
 # MODE: wipe       = erase the whole disk
 #       reinstall  = keep the partitions, @home and @pkg; replace the system
-#       keep-cache = keep the partitions and @pkg only (testing)
-if (( KEEP_CACHE )); then
-  echo ">> Checking the previous installation for --keep-cache"
-  check "previous PivOS installation on $DISK" "no previous PivOS installation on $DISK, run without --keep-cache" \
-    find_pivos
-  MODE=keep-cache
-elif find_pivos >/dev/null 2>&1; then
+#       keep-cache = keep the partitions and @pkg only (dev ISO, for testing)
+if find_pivos >/dev/null 2>&1; then
   echo
   echo "PivOS is already installed on $DISK${EXISTING_HOMES[*]:+ (users: ${EXISTING_HOMES[*]})}."
-  echo "  1) Reinstall: replace the system, keep /home and the package cache (default)"
+  echo "  1) Reinstall: replace the system, keep /home$( (( DEV )) && echo ' and the package cache') (default)"
   echo "  2) Erase the whole disk and install from scratch"
-  read -rp "Choice [1/2]: " CHOICE
+  if (( DEV )); then
+    echo "  3) Fresh install, keep only the package cache (dev)"
+  fi
+  read -rp "Choice [1/2$( (( DEV )) && echo /3)]: " CHOICE
   case ${CHOICE:-1} in
     1) MODE=reinstall ;;
     2) MODE=wipe ;;
+    3) (( DEV )) || die "invalid choice: $CHOICE"; MODE=keep-cache ;;
     *) die "invalid choice: $CHOICE" ;;
   esac
 else
@@ -175,12 +171,19 @@ case $MODE in
     ERASE_NOTE="will be COMPLETELY ERASED"
     CONFIRM_NOTE="ALL data on $DISK will be erased." ;;
   reinstall)
-    KEEP=(@home @pkg)
-    ERASE_NOTE="keeps its partitions, /home and the package cache; the system is REPLACED"
-    CONFIRM_NOTE="The system on $DISK will be erased (/home and the package cache are kept)." ;;
+    # release ISO: only /home survives; dev ISO: the package cache too
+    if (( DEV )); then
+      KEEP=(@home @pkg)
+      ERASE_NOTE="keeps its partitions, /home and the package cache; the system is REPLACED"
+      CONFIRM_NOTE="The system on $DISK will be erased (/home and the package cache are kept)."
+    else
+      KEEP=(@home)
+      ERASE_NOTE="keeps its partitions and /home; the system is REPLACED"
+      CONFIRM_NOTE="The system on $DISK will be erased (/home is kept)."
+    fi ;;
   keep-cache)
     KEEP=(@pkg)
-    ERASE_NOTE="will be ERASED, except the package cache @pkg (--keep-cache keeps the partitions)"
+    ERASE_NOTE="will be ERASED, except the package cache @pkg (the partitions are kept)"
     CONFIRM_NOTE="All data on $DISK except the package cache @pkg will be erased." ;;
 esac
 
@@ -266,7 +269,7 @@ echo ">> Creating btrfs subvolumes"
 mount "$ROOT" /mnt                 # top level of the filesystem
 for entry in "${SUBVOLS[@]}"; do
   sv=${entry%%:*}
-  # an existing subvolume means reinstall/--keep-cache: keep those in KEEP,
+  # an existing subvolume means reinstall/keep-cache: keep those in KEEP,
   # recreate the others empty
   if [[ -e /mnt/$sv ]]; then
     if [[ " ${KEEP[*]} " == *" $sv "* ]]; then
@@ -293,7 +296,9 @@ mkdir -p /mnt/efi
 mount "$ESP" /mnt/efi
 
 # ---- packages ----
-mapfile -t PKGS < <(read_list "$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt")
+LISTS=("$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt")
+if (( DEV )); then LISTS+=("$PKG_DIR/vm-guest.txt"); fi
+mapfile -t PKGS < <(read_list "${LISTS[@]}")
 (( ${#PKGS[@]} > 0 )) || die "no packages found in $PKG_DIR"
 # CPU microcode updates (loaded by the bootloader before the kernel)
 if grep -q GenuineIntel /proc/cpuinfo; then PKGS+=(intel-ucode); fi
@@ -340,6 +345,10 @@ done
 echo ">> Creating user $NEW_USER"
 # useradd -m copies /etc/skel into the new home, so our dotfiles must be there first
 cp -a "$SKEL_DIR/." /mnt/etc/skel/
+if (( DEV )); then
+  # shared clipboard with the host (spice-vdagent from vm-guest.txt); not added to a kept home
+  echo 'spice-vdagent >/dev/null 2>&1 &' >> /mnt/etc/skel/.config/labwc/autostart
+fi
 # wheel = administrators; audio/video/input groups are not needed, systemd-logind
 # gives the logged-in user access to these devices
 # with a kept home useradd only warns that it exists and does not copy skel into it
@@ -381,6 +390,16 @@ arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloa
   || echo "WARNING: could not create the UEFI boot entry, the fallback loader will be used"
 # finds the kernel, initramfs and microcode in /boot; adds rootflags=subvol=@ for btrfs
 arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
+
+# ---- package cache ----
+# a release install does not need the downloaded packages (about 1 GB); a dev install
+# keeps them in @pkg so the next test install does not download them again
+if (( DEV )); then
+  echo ">> Keeping the package cache ($(find /mnt/var/cache/pacman/pkg -name '*.pkg.tar.zst' | wc -l) packages, dev ISO)"
+else
+  echo ">> Clearing the package cache"
+  find /mnt/var/cache/pacman/pkg -mindepth 1 -delete
+fi
 
 # ---- finish ----
 echo ">> Unmounting the new system"

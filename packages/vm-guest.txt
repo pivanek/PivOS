@@ -1,0 +1,7 @@
+# VM guest tools, only in --dev builds (ISO + installed system)
+# Shared clipboard with the host (SPICE display in virt-manager)
+spice-vdagent
+# Clipboard bridge between Wayland and X11 (bin/pivos-clipboard-bridge)
+wl-clipboard
+xclip
+clipnotify
