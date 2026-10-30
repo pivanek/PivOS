@@ -96,15 +96,22 @@ EOF
 if (( DEV )); then
   # shared clipboard with the host; the system daemon spice-vdagentd is started by udev
   # when the SPICE channel exists, this is the per-session agent (works through Xwayland)
-  echo 'spice-vdagent >/dev/null 2>&1 &' >> "$AIR/home/live/.config/labwc/autostart"
+  # spice-vdagent talks only to X11, pivos-clipboard-bridge copies between X11 and Wayland
+  printf '%s\n' 'spice-vdagent >/dev/null 2>&1 &' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
+    >> "$AIR/home/live/.config/labwc/autostart"
 fi
 
 # 5) installer + the data it installs from (package lists, skel for the new user)
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
 cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
-cp -a "$SRC/packages" "$SRC/skel" "$AIR/usr/share/pivos/"
+cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$AIR/usr/share/pivos/"
 # marker for the installer: dev features (keep the package cache, VM guest tools)
-if (( DEV )); then echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"; fi
+if (( DEV )); then
+  echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"
+  cp "$SRC/bin/pivos-clipboard-bridge" "$AIR/usr/local/bin/"
+  sed -i '/^file_permissions=(/a\
+  ["/usr/local/bin/pivos-clipboard-bridge"]="0:0:755"' "$BUILD/profiledef.sh"
+fi
 
 # 6) owner and permissions (mkarchiso drops them when copying airootfs)
 # "/home/live/" with a trailing slash = recursive; X = executable only for directories, not files

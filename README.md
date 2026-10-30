@@ -13,8 +13,7 @@ classic floating-window Wayland desktop.**
 - **Low memory use comes first.** Every component has to justify its RAM.
   See [Memory use](#memory-use) for measurements.
 - **Reinstall at any time.** A fresh install should come up fully configured, with
-  no manual setup afterwards. A reinstall should keep your home and your downloaded
-  packages.
+  no manual setup afterwards. A reinstall replaces the system and keeps your home.
 - **Familiar desktop.** Floating windows that behave like Windows, not a tiling window
   manager. Wayland first, with X11 as a fallback.
 - **Built for gaming and development.** Optional layers for Steam, development tools
@@ -25,21 +24,23 @@ classic floating-window Wayland desktop.**
 
 | Part       | Choice                                                                    |
 | ---------- | ------------------------------------------------------------------------- |
-| Base       | Arch Linux, built with the official`archiso` (`releng` profile)           |
+| Base       | Arch Linux, built with the official `archiso` (`releng` profile)           |
 | Desktop    | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
 | Audio      | PipeWire + WirePlumber                                                    |
 | Filesystem | btrfs with subvolumes: `@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
 | Bootloader | GRUB (UEFI; BIOS planned)                                                 |
 | Installer  | interactive shell script now, Calamares later                             |
 
-The separate `@home` and `@pkg` subvolumes are what make a quick reinstall possible.
-The system subvolume can be recreated while your files and the package cache stay
-untouched. On a slow connection, that means almost nothing has to be downloaded again.
+The separate `@home` subvolume is what makes a quick reinstall possible: the system
+subvolume `@` is recreated while your files and settings stay untouched. The package
+cache has its own subvolume `@pkg`; a normal install empties it to save space, a dev
+build keeps it so test installs do not download everything again.
 
 ## Memory use
 
 Measured with `free -m` ("used") in a QEMU/KVM virtual machine with 2 GB RAM,
 after login with the labwc desktop and waybar running:
+
 
 | Version | Live ISO | Installed system |
 | ------- | -------- | ---------------- |
@@ -47,14 +48,14 @@ after login with the labwc desktop and waybar running:
 
 ## Roadmap
 
-- [x]  **v0.1:** live ISO boots into labwc. The installer wipes a whole disk and installs
+- [X]  **v0.1:** live ISO boots into labwc. The installer wipes a whole disk and installs
   PivOS (btrfs + GRUB). After a reboot you log in to labwc.
-- [ ]  **v2:** optional layers (development, gaming, virtualization), graphical login
+- [X]  **v0.2:** optional layers (development, gaming, virtualization), graphical login
   (greetd + ReGreet), Openbox X11 session, a boot animation.
-- [ ]  v3: Reinstall that keeps @home, plus btrfs snapshots with
+- [ ]  v0.3: Reinstall that keeps @home, plus btrfs snapshots with
   rollback from the boot menu.
-- [ ]  v3-dev: The package cache.
-- [ ]  v4: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
+- [ ]  v0.3-dev: The package cache and linked clipboard between VM and host.
+- [ ]  v0.4: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
 - [ ]  Public release: BIOS support, keyboard/locale/timezone selection, own package
   repository, branding, Calamares installer.
 
@@ -62,6 +63,8 @@ after login with the labwc desktop and waybar running:
 
 ```
 build.sh       builds the live ISO (copies the archiso releng profile and adapts it)
+bin/
+  pivos-clipboard-bridge  dev builds: clipboard between Wayland and X11 (VM host clipboard)
 installer/
   pivos-install  the installer, run from the live ISO
 skel/          desktop configuration (labwc) for the live user and new users
@@ -78,6 +81,7 @@ packages/      package lists, one package per line (# starts a comment)
   nvidia.txt     prerequisites for the NVIDIA driver
   plymouth.txt   optional: boot animation
   live.txt       extra tools for the live ISO only
+  vm-guest.txt   dev builds only: shared clipboard with the VM host
 ```
 
 ## Building and testing
@@ -99,6 +103,10 @@ sudo pivos-install
 
 It asks for the disk, hostname, user name and password, shows a plan and asks for
 confirmation before anything is changed. Then remove the ISO and reboot.
+
+If the disk already holds PivOS, the installer offers a reinstall: the system is
+replaced and `/home` is kept. A dev ISO also keeps the package cache and offers a
+fresh install that keeps only the cache.
 
 > ⚠️ The installer erases the selected disk. Always test it in a virtual machine first.
 

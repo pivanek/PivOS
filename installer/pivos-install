@@ -16,6 +16,7 @@ KEYMAP=us                           # console keyboard layout
 MIN_DISK_GIB=16                     # smallest disk the installer accepts
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
+DEV_MARKER=/usr/share/pivos/dev     # exists only in ISOs built with build.sh --dev
 # ------------------
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -346,8 +347,10 @@ echo ">> Creating user $NEW_USER"
 # useradd -m copies /etc/skel into the new home, so our dotfiles must be there first
 cp -a "$SKEL_DIR/." /mnt/etc/skel/
 if (( DEV )); then
-  # shared clipboard with the host (spice-vdagent from vm-guest.txt); not added to a kept home
-  echo 'spice-vdagent >/dev/null 2>&1 &' >> /mnt/etc/skel/.config/labwc/autostart
+  # shared clipboard with the host (packages from vm-guest.txt); not added to a kept home
+  install -Dm755 /usr/share/pivos/bin/pivos-clipboard-bridge /mnt/usr/local/bin/pivos-clipboard-bridge
+  printf '%s\n' 'spice-vdagent >/dev/null 2>&1 &' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
+    >> /mnt/etc/skel/.config/labwc/autostart
 fi
 # wheel = administrators; audio/video/input groups are not needed, systemd-logind
 # gives the logged-in user access to these devices
