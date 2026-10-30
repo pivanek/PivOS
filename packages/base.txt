@@ -9,6 +9,8 @@ cachyos-v4-mirrorlist
 # hardware detection, the installer uses it to install drivers
 chwd
 linux-firmware
+# WiFi regulatory database (allowed channels and power per country)
+wireless-regdb
 # Filesystem tools and bootloader (btrfs root, GRUB on UEFI)
 btrfs-progs
 grub

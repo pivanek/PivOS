@@ -421,8 +421,10 @@ find "/mnt/home/$NEW_USER" -mindepth 1 -maxdepth 3 -printf '  ~/%P\n' | sort
 
 # ---- services ----
 echo ">> Enabling services"
-# NetworkManager: network, systemd-timesyncd: time sync, fstrim.timer: weekly TRIM for SSDs
-arch-chroot /mnt systemctl enable NetworkManager.service systemd-timesyncd.service fstrim.timer
+# NetworkManager: network, systemd-timesyncd: time sync, fstrim.timer: weekly TRIM for SSDs,
+# bluetooth: starts only when the computer has a Bluetooth adapter
+arch-chroot /mnt systemctl enable NetworkManager.service systemd-timesyncd.service fstrim.timer \
+  bluetooth.service
 
 echo ">> Graphical login: greetd + ReGreet"
 # greetd runs the login screen ReGreet as the user "greeter" inside the kiosk compositor
@@ -439,6 +441,12 @@ user = "greeter"
 EOF
 # replaces the text login on tty1 (greetd.service conflicts with getty@tty1)
 arch-chroot /mnt systemctl enable greetd.service
+# the login screen needs no audio: without this every login starts PipeWire for the user
+# "greeter", whose home is / ("failed to create directory /.local/state/wireplumber")
+for unit in pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service; do
+  mkdir -p "/mnt/etc/systemd/user/$unit.d"
+  printf '[Unit]\nConditionUser=!greeter\n' > "/mnt/etc/systemd/user/$unit.d/10-not-greeter.conf"
+done
 
 # ---- drivers ----
 echo ">> Drivers: chwd (CachyOS hardware detection)"

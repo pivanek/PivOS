@@ -10,4 +10,10 @@ pipewire-pulse
 wireplumber
 # realtime priority for PipeWire (fewer audio dropouts under load, e.g. in games)
 rtkit
+# Bluetooth (headphones): daemon, bluetoothctl, TUI manager (fuzzel: "Bluetooth");
+# upower reports battery levels; PipeWire's Bluetooth audio is in pipewire-audio
+bluez
+bluez-utils
+bluetui
+upower
 ttf-dejavu
