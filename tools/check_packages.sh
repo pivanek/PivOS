@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Checks that every package in the lists exists in the Arch repositories.
+# Checks that every package in the lists exists in the Arch or CachyOS repositories.
 # Usage: tools/check_packages.sh [list.txt...]  (no arguments: all packages/*.txt)
 # If a package doesn't exist, prints it (file:line) and exits with code 1.
 #
-# Checks only core, extra and multilib: the host (CachyOS) has its own repos too,
-# but the ISO and the installed system use only Arch for now.
+# Checks the generic CachyOS repo + core, extra and multilib: the ISO uses exactly these,
+# and the optimized CachyOS repos (-v3, -v4, -znver4) only rebuild packages from core/extra.
+# The host must have the [cachyos] repo enabled (a CachyOS host has it).
 # Uses the host's package databases; for a brand-new package update them first: sudo pacman -Syu
 set -euo pipefail
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
-REPOS=(core extra multilib)
+REPOS=(cachyos core extra multilib)
 if (( $# > 0 )); then LISTS=("$@"); else LISTS=("$SRC"/packages/*.txt); fi
 
 # names of all packages in REPOS -> associative array for fast lookup

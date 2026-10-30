@@ -1,6 +1,13 @@
 # Base of the installed system (CPU microcode is added by the installer)
 base
-linux
+# CachyOS kernel; keyring and mirrorlists keep the CachyOS repos working after install
+linux-cachyos
+cachyos-keyring
+cachyos-mirrorlist
+cachyos-v3-mirrorlist
+cachyos-v4-mirrorlist
+# hardware detection, the installer uses it to install drivers
+chwd
 linux-firmware
 # Filesystem tools and bootloader (btrfs root, GRUB on UEFI)
 btrfs-progs

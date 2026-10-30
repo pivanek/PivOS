@@ -8,4 +8,6 @@ xorg-xwayland
 pipewire
 pipewire-pulse
 wireplumber
+# realtime priority for PipeWire (fewer audio dropouts under load, e.g. in games)
+rtkit
 ttf-dejavu

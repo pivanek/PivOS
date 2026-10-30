@@ -5,3 +5,9 @@ parted
 dosfstools
 e2fsprogs
 arch-install-scripts
+# CachyOS repo support: keyring, mirrorlists for the generic and optimized repos
+# (the installer uses them for pacstrap); pacman itself comes from [cachyos] automatically
+cachyos-keyring
+cachyos-mirrorlist
+cachyos-v3-mirrorlist
+cachyos-v4-mirrorlist

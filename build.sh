@@ -16,6 +16,9 @@ for arg in "$@"; do
 done
 
 [[ $EUID -eq 0 ]] || die "run as root: sudo ./build.sh"
+# the ISO is built from the CachyOS repo too: the host needs its mirrorlist and signing key
+[[ -f /etc/pacman.d/cachyos-mirrorlist ]] \
+  || die "the host has no CachyOS repo (/etc/pacman.d/cachyos-mirrorlist), build on CachyOS"
 command -v mkarchiso >/dev/null || die "archiso is missing: sudo pacman -S archiso"
 
 SRC=$(cd "$(dirname "$0")" && pwd)       # PivOS repo
@@ -63,6 +66,13 @@ LIVE_LISTS=("$SRC/packages/desktop.txt" "$SRC/packages/live.txt")
 if (( DEV )); then LIVE_LISTS+=("$SRC/packages/vm-guest.txt"); fi
 { cat "$RELENG/packages.x86_64"; read_list "${LIVE_LISTS[@]}"; } \
   | grep -vx modemmanager | sort -u > "$BUILD/packages.x86_64"
+# generic CachyOS repo above core/extra: its pacman (needed for the optimized -v3/-v4 repos
+# of the installed system), keyring, mirrorlists and chwd. It is built for any x86-64 CPU,
+# so the ISO still boots everywhere; the installer picks the optimized repos per CPU.
+sed -i '/^\[core\]/i [cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' "$BUILD/pacman.conf"
+grep -q '^\[cachyos\]' "$BUILD/pacman.conf" || die "failed to add [cachyos] to pacman.conf"
+# the profile pacman.conf is only used for building; the live system gets the same one
+cp "$BUILD/pacman.conf" "$AIR/etc/pacman.conf"
 # releng also enables ModemManager; without the package these links would point nowhere
 rm -f "$AIR/etc/systemd/system/multi-user.target.wants/ModemManager.service" \
       "$AIR/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service"

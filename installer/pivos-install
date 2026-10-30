@@ -64,6 +64,24 @@ for l in "${LOCALES[@]}"; do
 done
 if (( DEV )); then echo ">> Dev ISO: VM guest tools, the package cache is kept"; fi
 
+# ---- CachyOS repos for this CPU ----
+# CachyOS rebuilds core/extra for newer CPU levels; the glibc loader tells which levels
+# this CPU supports. AMD CPUs with x86-64-v4 (AVX-512) are Zen 4/5, which have their own
+# repos (the same choice as the official cachyos-repo.sh).
+cpu_level_supported() {
+  /lib/ld-linux-x86-64.so.2 --help | grep -q "$1 (supported, searched)"
+}
+if cpu_level_supported x86-64-v4 && grep -q AuthenticAMD /proc/cpuinfo; then
+  CACHY_SUFFIX=znver4 CACHY_MIRRORLIST=cachyos-v4-mirrorlist CPU_NOTE="AMD Zen 4/5 optimized"
+elif cpu_level_supported x86-64-v4; then
+  CACHY_SUFFIX=v4 CACHY_MIRRORLIST=cachyos-v4-mirrorlist CPU_NOTE="x86-64-v4 optimized"
+elif cpu_level_supported x86-64-v3; then
+  CACHY_SUFFIX=v3 CACHY_MIRRORLIST=cachyos-v3-mirrorlist CPU_NOTE="x86-64-v3 optimized"
+else
+  CACHY_SUFFIX='' CACHY_MIRRORLIST='' CPU_NOTE="generic x86-64"
+fi
+echo ">> CachyOS packages for this CPU: $CPU_NOTE"
+
 # stop processes that keep /mnt busy:
 # - pacstrap -K runs pacman-key from the live system with --gpgdir /mnt/etc/pacman.d/gnupg,
 #   which leaves gpg-agent (and dirmngr, keyboxd) running with files open in /mnt
@@ -224,6 +242,7 @@ Installation plan:
     $ESP  ESP FAT32   512 MiB  -> /efi
     $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
   Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
+  CachyOS kernel and packages ($CPU_NOTE), multilib enabled
   Graphical login (greetd + ReGreet), boot animation (Plymouth)
   User $NEW_USER (administrator via sudo), root account locked$(
   if [[ $MODE == reinstall && " ${EXISTING_HOMES[*]} " == *" $NEW_USER "* ]]; then
@@ -309,10 +328,31 @@ mapfile -t PKGS < <(read_list "${LISTS[@]}")
 if grep -q GenuineIntel /proc/cpuinfo; then PKGS+=(intel-ucode); fi
 if grep -q AuthenticAMD /proc/cpuinfo; then PKGS+=(amd-ucode); fi
 
+# pacman.conf of the new system: the live one ([cachyos] above core/extra) + the optimized
+# repos for this CPU above [cachyos] + multilib (32-bit libraries for Steam and drivers).
+# pacstrap uses it too, so the packages already come from the right repos.
+PACMAN_CONF=/tmp/pivos-pacman.conf
+cp /etc/pacman.conf "$PACMAN_CONF"
+if [[ -n $CACHY_SUFFIX ]]; then
+  for repo in cachyos-$CACHY_SUFFIX cachyos-core-$CACHY_SUFFIX cachyos-extra-$CACHY_SUFFIX; do
+    sed -i "/^\[cachyos\]/i [$repo]\nInclude = /etc/pacman.d/$CACHY_MIRRORLIST\n" "$PACMAN_CONF"
+  done
+fi
+sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$PACMAN_CONF"
+grep -q '^\[multilib\]' "$PACMAN_CONF" || die "failed to enable multilib in $PACMAN_CONF"
+echo ">> Repositories of the new system: $(pacman-conf --config "$PACMAN_CONF" --repo-list | xargs)"
+
 echo ">> Installing ${#PKGS[@]} packages to /mnt (pacstrap)"
-# -K: create a fresh pacman keyring in the new system instead of copying the live one
-pacstrap -K /mnt "${PKGS[@]}"
+# -K: create a fresh pacman keyring in the new system instead of copying the live one;
+#     it is filled from the live keyrings, which include the CachyOS key
+# -C: use the pacman.conf prepared above
+pacstrap -K -C "$PACMAN_CONF" /mnt "${PKGS[@]}"
 stop_mnt_processes   # gpg-agent/dirmngr started by the keyring setup
+# the pacman package installs a default pacman.conf without the CachyOS repos
+cp "$PACMAN_CONF" /mnt/etc/pacman.conf
+# pacstrap does not apply package replacements (CachyOS replaces e.g. zlib with
+# zlib-ng-compat); do it now so the first update after install asks nothing
+arch-chroot /mnt pacman -Syu --noconfirm
 
 # ---- fstab ----
 echo ">> Generating /etc/fstab"
@@ -399,6 +439,15 @@ user = "greeter"
 EOF
 # replaces the text login on tty1 (greetd.service conflicts with getty@tty1)
 arch-chroot /mnt systemctl enable greetd.service
+
+# ---- drivers ----
+echo ">> Drivers: chwd (CachyOS hardware detection)"
+# chwd picks driver profiles by PCI ids: NVIDIA Pascal/Maxwell/Volta -> nvidia-580xx,
+# Turing and newer -> nvidia-open, laptops with two GPUs -> .prime profiles, plus AMD,
+# Intel and VM guest tools. It installs the packages (NVIDIA: + kernel headers for DKMS,
+# 32-bit libraries from multilib) and the mkinitcpio settings they need.
+arch-chroot /mnt chwd --autoconfigure
+arch-chroot /mnt chwd --list-installed || true
 
 # ---- boot animation ----
 echo ">> Boot animation: Plymouth theme pivos"
