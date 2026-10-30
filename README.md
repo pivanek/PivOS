@@ -24,10 +24,10 @@ classic floating-window Wayland desktop.**
 
 | Part       | Choice                                                                    |
 | ---------- | ------------------------------------------------------------------------- |
-| Base       | Arch Linux, built with the official `archiso` (`releng` profile)           |
+| Base       | Arch Linux, built with the official`archiso` (`releng` profile)           |
 | Desktop    | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
 | Audio      | PipeWire + WirePlumber                                                    |
-| Filesystem | btrfs with subvolumes: `@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
+| Filesystem | btrfs with subvolumes:`@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
 | Bootloader | GRUB (UEFI; BIOS planned)                                                 |
 | Installer  | interactive shell script now, Calamares later                             |
 
@@ -43,21 +43,19 @@ after login with the labwc desktop and waybar running:
 
 
 | Version | Live ISO | Installed system |
-| ------- | -------- | ---------------- |
+| ------- | -------- | :--------------- |
 | v0.1    | 416 MB   | 408 MB           |
+| v0.2    | 439 MB   | 479 MB           |
 
 ## Roadmap
 
 - [X]  **v0.1:** live ISO boots into labwc. The installer wipes a whole disk and installs
   PivOS (btrfs + GRUB). After a reboot you log in to labwc.
-- [X]  **v0.2:** optional layers (development, gaming, virtualization), graphical login
-  (greetd + ReGreet), Openbox X11 session, a boot animation.
-- [ ]  v0.3: Reinstall that keeps @home, plus btrfs snapshots with
-  rollback from the boot menu.
-- [ ]  v0.3-dev: The package cache and linked clipboard between VM and host.
-- [ ]  v0.4: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
-- [ ]  Public release: BIOS support, keyboard/locale/timezone selection, own package
-  repository, branding, Calamares installer.
+- [ ]  v0.2: Boot animation, graphical login (greetd + ReGreet), reinstall that keeps @home.
+- [X]  v0.2-dev: Reinstall keeps also package cache, linked clipboard between VM and host.
+- [ ]  v0.3: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
+- [ ]  Planned to full release: BIOS support, keyboard/locale/timezone selection, own package
+  repository, Own installer (optional layers (development, gaming, virtualization), Openbox X11 session), branding.
 
 ## Repository layout
 
@@ -68,6 +66,7 @@ bin/
 installer/
   pivos-install  the installer, run from the live ISO
 skel/          desktop configuration (labwc) for the live user and new users
+plymouth/pivos/  boot and shutdown animation (Plymouth theme)
 tools/
   check_packages.sh  checks that every listed package exists in the Arch repositories
 packages/      package lists, one package per line (# starts a comment)

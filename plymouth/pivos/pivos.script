@@ -1,0 +1,51 @@
+# PivOS boot/shutdown animation (Plymouth script language). Plays once and holds the last frame.
+# boot:              empty mug slides in from the left and gets filled (ends on a full mug)
+# shutdown, reboot:  beer level drops, then the empty mug slides out to the right
+# Text "PivOS" is a separate sprite below the mug.
+# Frames are loaded one at a time to keep RAM usage low.
+
+Window.SetBackgroundTopColor(0.078, 0.086, 0.106);    # #14161B
+Window.SetBackgroundBottomColor(0.078, 0.086, 0.106);
+
+mode = Plymouth.GetMode();
+if (mode == "shutdown" || mode == "reboot") {
+    prefix = "shutdown-";
+    last_frame = 45;
+} else {
+    prefix = "boot-";
+    last_frame = 70;
+}
+ticks_per_frame = 2;   # refresh runs 50x per second: 2 = 25 fps; 1 = twice as fast; 3 = slower
+tick = 0;
+
+fun pad(n) {
+    if (n < 10)  return "00" + n;
+    if (n < 100) return "0" + n;
+    return "" + n;
+}
+
+first = Image(prefix + "000.png");
+sprite = Sprite();
+# mug + text are centred as one group (group centre is at y=312 in the 800x420 frame)
+sprite_x = Window.GetX() + (Window.GetWidth() - first.GetWidth()) / 2;
+sprite_y = Window.GetY() + Window.GetHeight() / 2 - 312;
+sprite.SetPosition(sprite_x, sprite_y, 0);
+sprite.SetImage(first);
+shown = 0;
+
+text_img = Image("pivos-text.png");
+text_sprite = Sprite(text_img);
+text_sprite.SetPosition(Window.GetX() + (Window.GetWidth() - text_img.GetWidth()) / 2,
+                        sprite_y + 444, 1);
+
+fun refresh_callback() {
+    idx = Math.Int(tick / ticks_per_frame);
+    if (idx > last_frame) idx = last_frame;
+    else tick = tick + 1;
+    # decode a PNG only when the frame changes, not 50x per second
+    if (idx != shown) {
+        shown = idx;
+        sprite.SetImage(Image(prefix + pad(idx) + ".png"));
+    }
+}
+Plymouth.SetRefreshFunction(refresh_callback);

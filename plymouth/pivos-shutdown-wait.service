@@ -1,0 +1,19 @@
+# Lets the PivOS shutdown animation finish before the machine powers off or reboots.
+# Starts together with the Plymouth shutdown splash and waits as long as the animation
+# runs (46 frames at 25 fps = 1.84 s). It runs in parallel with stopping the other
+# services, so it only adds time when the shutdown would be faster than the animation.
+
+[Unit]
+Description=Wait for the PivOS shutdown animation
+# no default dependencies: they would stop this unit as soon as the shutdown begins
+DefaultDependencies=no
+After=plymouth-poweroff.service plymouth-reboot.service plymouth-halt.service
+# final.target is reached right before the actual poweroff/reboot
+Before=final.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sleep 2
+
+[Install]
+WantedBy=poweroff.target reboot.target halt.target

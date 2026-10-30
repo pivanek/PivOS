@@ -104,7 +104,7 @@ fi
 # 5) installer + the data it installs from (package lists, skel for the new user)
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
 cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
-cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$AIR/usr/share/pivos/"
+cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$SRC/plymouth" "$AIR/usr/share/pivos/"
 # marker for the installer: dev features (keep the package cache, VM guest tools)
 if (( DEV )); then
   echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"

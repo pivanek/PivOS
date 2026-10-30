@@ -16,6 +16,7 @@ KEYMAP=us                           # console keyboard layout
 MIN_DISK_GIB=16                     # smallest disk the installer accepts
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
+THEME_DIR=/usr/share/pivos/plymouth/pivos   # boot animation (Plymouth theme)
 DEV_MARKER=/usr/share/pivos/dev     # exists only in ISOs built with build.sh --dev
 # ------------------
 
@@ -51,6 +52,8 @@ check "package lists ($PKG_DIR)" "$PKG_DIR is missing (was the ISO built with th
   test -d "$PKG_DIR"
 check "dotfiles ($SKEL_DIR)" "$SKEL_DIR is missing (was the ISO built with the current build.sh?)" \
   test -d "$SKEL_DIR"
+check "boot animation ($THEME_DIR)" "$THEME_DIR is missing (was the ISO built with the current build.sh?)" \
+  test -f "$THEME_DIR/pivos.script"
 check "internet connection (archlinux.org)" "no internet connection (pacstrap downloads packages)" \
   curl -sfI --max-time 10 https://archlinux.org   # DNS + HTTPS like pacstrap, at most 10 s
 check "time zone $TIMEZONE exists" "unknown time zone $TIMEZONE (see /usr/share/zoneinfo)" \
@@ -221,6 +224,7 @@ Installation plan:
     $ESP  ESP FAT32   512 MiB  -> /efi
     $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
   Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
+  Graphical login (greetd + ReGreet), boot animation (Plymouth)
   User $NEW_USER (administrator via sudo), root account locked$(
   if [[ $MODE == reinstall && " ${EXISTING_HOMES[*]} " == *" $NEW_USER "* ]]; then
     printf '\n  Existing /home/%s is reused (its settings are kept, skel is not copied)' "$NEW_USER"
@@ -297,7 +301,7 @@ mkdir -p /mnt/efi
 mount "$ESP" /mnt/efi
 
 # ---- packages ----
-LISTS=("$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt")
+LISTS=("$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "$PKG_DIR/login.txt" "$PKG_DIR/plymouth.txt") 
 if (( DEV )); then LISTS+=("$PKG_DIR/vm-guest.txt"); fi
 mapfile -t PKGS < <(read_list "${LISTS[@]}")
 (( ${#PKGS[@]} > 0 )) || die "no packages found in $PKG_DIR"
@@ -380,11 +384,47 @@ echo ">> Enabling services"
 # NetworkManager: network, systemd-timesyncd: time sync, fstrim.timer: weekly TRIM for SSDs
 arch-chroot /mnt systemctl enable NetworkManager.service systemd-timesyncd.service fstrim.timer
 
+echo ">> Graphical login: greetd + ReGreet"
+# greetd runs the login screen ReGreet as the user "greeter" inside the kiosk compositor
+# cage (-s: allow switching to text consoles with Ctrl+Alt+F2...); ReGreet lists the
+# sessions from /usr/share/wayland-sessions (labwc). The chosen session is started
+# through /bin/sh, so ~/.bash_profile (labwc on tty1 without a login screen) is not run.
+cat > /mnt/etc/greetd/config.toml <<'EOF'
+[terminal]
+vt = 1
+
+[default_session]
+command = "cage -s -- regreet"
+user = "greeter"
+EOF
+# replaces the text login on tty1 (greetd.service conflicts with getty@tty1)
+arch-chroot /mnt systemctl enable greetd.service
+
+# ---- boot animation ----
+echo ">> Boot animation: Plymouth theme pivos"
+# the theme must be flat in its own directory: pivos.plymouth, pivos.script and the frames
+cp -a "$THEME_DIR" /mnt/usr/share/plymouth/themes/
+arch-chroot /mnt plymouth-set-default-theme pivos
+# the animation starts in the initramfs, so the plymouth hook goes into it;
+# it must come after the systemd hook (default Arch HOOKS use systemd, not udev)
+sed -i -E '/^HOOKS=/ s/\bsystemd\b/systemd plymouth/' /mnt/etc/mkinitcpio.conf
+grep -qE '^HOOKS=.*\bsystemd plymouth\b' /mnt/etc/mkinitcpio.conf \
+  || die "failed to add the plymouth hook to /mnt/etc/mkinitcpio.conf"
+arch-chroot /mnt mkinitcpio -P   # rebuild the initramfs with the hook and the theme
+# the plymouth package starts the shutdown/reboot animation itself; this unit makes
+# the poweroff wait until the animation has finished
+install -Dm644 "$THEME_DIR/../pivos-shutdown-wait.service" /mnt/etc/systemd/system/pivos-shutdown-wait.service
+arch-chroot /mnt systemctl enable pivos-shutdown-wait.service
+
 # ---- bootloader ----
 echo ">> Installing GRUB"
 # name shown in the boot menu ("PivOS" instead of "Arch")
 sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="PivOS"/' /mnt/etc/default/grub
 grep -q '^GRUB_DISTRIBUTOR="PivOS"' /mnt/etc/default/grub || die "failed to set GRUB_DISTRIBUTOR"
+# "splash" tells Plymouth to show the animation (Arch has "loglevel=3 quiet" by default)
+sed -i -E '/^GRUB_CMDLINE_LINUX_DEFAULT=/ s/"$/ splash"/' /mnt/etc/default/grub
+grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=".*\bsplash"' /mnt/etc/default/grub \
+  || die "failed to add splash to GRUB_CMDLINE_LINUX_DEFAULT"
 # --removable puts GRUB to the fallback path EFI/BOOT/BOOTX64.EFI, which every UEFI
 # firmware boots even without a boot entry (some firmwares and VMs forget entries)
 arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --removable
