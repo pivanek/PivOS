@@ -51,7 +51,7 @@ after login with the labwc desktop and waybar running:
 
 - [X]  **v0.1:** live ISO boots into labwc. The installer wipes a whole disk and installs
   PivOS (btrfs + GRUB). After a reboot you log in to labwc.
-- [ ]  v0.2: Boot animation, graphical login (greetd + ReGreet), reinstall that keeps @home.
+- [X]  v0.2: Boot animation, graphical login (greetd + ReGreet), reinstall that keeps @home.
 - [X]  v0.2-dev: Reinstall keeps also package cache, linked clipboard between VM and host.
 - [ ]  v0.3: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
 - [ ]  Planned to full release: BIOS support, keyboard/locale/timezone selection, own package

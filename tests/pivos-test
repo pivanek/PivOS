@@ -53,7 +53,7 @@ LOGS = WORK / "logs"
 # so not in the repo, whose path can be long
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pivos-test"
 DISK = WORK / "disk.qcow2"
-VARS = WORK / "disk-vars.fd"  # UEFI variables belong to the disk (boot entries)
+SCRATCH_DISK = WORK / "scratch.qcow2"  # for suites that install nothing: DISK keeps the install
 SMALL_DISK = WORK / "small.qcow2"
 OVMF_CODE = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
 OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
@@ -286,14 +286,27 @@ def vm_stop():
     os.kill(pid, signal.SIGKILL)
 
 
-def new_disk(path=DISK, size=DISK_SIZE):
+def vars_of(disk):
+    """UEFI variables belong to the disk (boot entries)."""
+    return disk.with_name(f"{disk.stem}-vars.fd")
+
+
+def new_disk(path, size):
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(path), size], check=True)
-    if path == DISK:
-        shutil.copy(OVMF_VARS, VARS)
-        VARS.chmod(0o644)
 
 
-def vm_start(iso=None, extra_disk=None):
+def new_boot_disk(path=DISK):
+    new_disk(path, DISK_SIZE)
+    shutil.copy(OVMF_VARS, vars_of(path))
+    vars_of(path).chmod(0o644)
+
+
+def remove_scratch_disk():
+    SCRATCH_DISK.unlink(missing_ok=True)
+    vars_of(SCRATCH_DISK).unlink(missing_ok=True)
+
+
+def vm_start(iso=None, extra_disk=None, disk=DISK):
     """Boots the test disk, with the ISO in the drive (and first in the boot order) if given."""
     if vm_pid() is not None:
         raise TestError("a test VM is already running (pivos-test vm stop)")
@@ -306,14 +319,14 @@ def vm_start(iso=None, extra_disk=None):
         "qemu-system-x86_64", "-name", "pivos-test", "-machine", "q35", "-enable-kvm",
         "-cpu", "host", "-smp", str(VM_CPUS), "-m", str(VM_RAM_MIB),
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
-        "-drive", f"if=pflash,format=raw,file={VARS}",
+        "-drive", f"if=pflash,format=raw,file={vars_of(disk)}",
         "-device", "virtio-vga", "-display", "none",
         "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
         "-device", "virtio-serial-pci",
         "-chardev", f"socket,id=qga0,path={RUN}/qga.sock,server=on,wait=off",
         "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
         "-qmp", f"unix:{RUN}/qmp.sock,server=on,wait=off",
-        "-drive", f"file={DISK},if=none,id=disk0,format=qcow2",
+        "-drive", f"file={disk},if=none,id=disk0,format=qcow2",
         "-device", "virtio-blk-pci,drive=disk0,bootindex=1",
         "-pidfile", str(RUN / "qemu.pid"), "-daemonize",
     ]
@@ -331,9 +344,9 @@ def vm_start(iso=None, extra_disk=None):
     raise TestError("QEMU did not create its sockets")
 
 
-def boot(name, iso=None, extra_disk=None):
+def boot(name, iso=None, extra_disk=None, disk=DISK):
     """Starts the VM and waits for the guest agent, leaves a screenshot if it never comes up."""
-    vm_start(iso=iso, extra_disk=extra_disk)
+    vm_start(iso=iso, extra_disk=extra_disk, disk=disk)
     try:
         wait_for_agent()
     except TestError:
@@ -435,6 +448,8 @@ def check_session(results, user, label):
     else:
         results.record(True, f"{label}: waybar runs")
     check(results, f"{label}: PipeWire runs", f"pgrep -u {user} -x pipewire")
+    # without such a font waybar still runs, but its icons are empty boxes (f028 = volume)
+    check(results, f"{label}: a font has the waybar icons", "fc-list ':charset=f028' family", r"\S")
     check_none(results, f"{label}: no failed units", "systemctl --failed --no-legend --plain")
     time.sleep(20)  # let startup settle before measuring RAM
     results.info(f"{label}: RAM used {guest('''free -m | awk '/^Mem:/ {print $3}' ''')[1].strip()} MB "
@@ -523,8 +538,8 @@ def suite_live(results, args):
     iso = find_iso()
     warn_if_iso_stale(iso, results)
     results.info(f"ISO: {iso.name}")
-    new_disk()
-    boot("live", iso=iso)
+    new_boot_disk(SCRATCH_DISK)
+    boot("live", iso=iso, disk=SCRATCH_DISK)
     try:
         check(results, "booted from the live ISO", "test -d /run/archiso")
         check(results, "booted in UEFI mode", "test -d /sys/firmware/efi/efivars")
@@ -539,6 +554,7 @@ def suite_live(results, args):
         check_none(results, "no ModemManager", "pacman -Q modemmanager 2>/dev/null || true")
     finally:
         vm_stop()
+        remove_scratch_disk()
 
 
 def expect_refusal(results, name, answers, message):
@@ -554,9 +570,9 @@ def suite_refuse(results, args):
     results.section("installer refuses bad input")
     iso = find_iso()
     warn_if_iso_stale(iso, results)
-    new_disk()
+    new_boot_disk(SCRATCH_DISK)
     new_disk(SMALL_DISK, "4G")
-    boot("refuse", iso=iso, extra_disk=SMALL_DISK)
+    boot("refuse", iso=iso, extra_disk=SMALL_DISK, disk=SCRATCH_DISK)
     try:
         if not args.no_sync:
             sync_tree(results)
@@ -577,6 +593,7 @@ def suite_refuse(results, args):
     finally:
         vm_stop()
         SMALL_DISK.unlink(missing_ok=True)
+        remove_scratch_disk()
 
 
 def mirror_failure(log):
@@ -617,7 +634,7 @@ def suite_install(results, args):
     results.section("fresh install")
     iso = find_iso()
     warn_if_iso_stale(iso, results)
-    new_disk()
+    new_boot_disk()
     # a retry finds the PivOS layout the first attempt created, so the installer asks what to
     # do with it; "3" (dev: keep only the cache) leaves the wiped disk as the first attempt made it
     install(results, args, "install", ["vda", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"], iso,
@@ -642,7 +659,8 @@ def suite_check(results, args):
 
 
 def need_installed_disk():
-    if not DISK.exists():
+    # an empty qcow2 has well under 1 MiB, an installed system gigabytes
+    if not DISK.exists() or DISK.stat().st_size < 1024**2:
         raise TestError(f"no installed disk ({DISK}), run: pivos-test install")
     code = subprocess.run(["qemu-img", "check", "-q", str(DISK)]).returncode
     if code != 0:
@@ -710,7 +728,7 @@ def suite_keep_cache(results, args):
 def cmd_vm(args):
     if args.action == "start":
         if args.blank or not DISK.exists():
-            new_disk()
+            new_boot_disk()
         vm_start(iso=find_iso() if args.iso else None)
         wait_for_agent()
         print("VM is up")

@@ -17,3 +17,5 @@ bluez-utils
 bluetui
 upower
 ttf-dejavu
+# icons in the default waybar configuration (its style asks for FontAwesome)
+otf-font-awesome
