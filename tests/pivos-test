@@ -1,0 +1,778 @@
+#!/usr/bin/env python3
+"""Automated tests of PivOS in a headless QEMU/KVM virtual machine.
+
+Needs no root: the VM uses only files in out/test/ (qcow2 disks, firmware variables),
+user-mode networking and no real block device, so the installer can never reach a host disk.
+Commands run in the guest through qemu-guest-agent, the screen is read with QMP screendump
+and the keyboard is driven with QMP send-key.
+
+The newest out/pivos-dev-*.iso is used (build it with: sudo ./build.sh --fast --dev). Before
+running the installer, the working tree's installer/, packages/, skel/, bin/ and plymouth/
+replace the copies in the live system, so changing those needs no new ISO (--no-sync turns
+this off). Changes to build.sh or to the live package lists do need a new ISO.
+
+Test suites:
+  pivos-test static             syntax, shellcheck, package lists (no VM)
+  pivos-test live               the live ISO boots into labwc
+  pivos-test refuse             the installer stops on bad input and leaves the disk untouched
+  pivos-test install            fresh install, boot from the disk, graphical login
+  pivos-test check              only the checks of "install", on its disk (no download)
+  pivos-test reinstall          reinstall of the disk from "install": /home and cache are kept
+  pivos-test keep-cache         dev option 3 on the disk from "install": only the cache is kept
+  pivos-test all                static, live, refuse, install, reinstall
+
+Manual control of one VM (it keeps running between the commands):
+  pivos-test vm start [--iso] [--blank]    boot the test disk, or the ISO with --iso
+  pivos-test vm exec 'command'             run as root in the guest
+  pivos-test vm screenshot [name]          save the screen to out/test/shots/
+  pivos-test vm keys tab ret               press keys (QEMU key names, "shift-a" = together)
+  pivos-test vm type 'text'                type text
+  pivos-test vm stop
+
+Results are in out/test/: results.txt, shots/*.png and logs/*.log.
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent  # PivOS repo
+WORK = SRC / "out/test"
+SHOTS = WORK / "shots"
+LOGS = WORK / "logs"
+# sockets and pid file of the running VM; a unix socket path has at most 107 bytes,
+# so not in the repo, whose path can be long
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pivos-test"
+DISK = WORK / "disk.qcow2"
+VARS = WORK / "disk-vars.fd"  # UEFI variables belong to the disk (boot entries)
+SMALL_DISK = WORK / "small.qcow2"
+OVMF_CODE = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
+OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
+
+# same size as the manual test VM; the RAM numbers in the README come from this setup
+VM_RAM_MIB = 2048
+VM_CPUS = 4
+DISK_SIZE = "20G"
+
+HOSTNAME = "pivos-test"
+USER = "tester"
+PASSWORD = "pivos-test-pw"  # throwaway, only ever used inside the test VM
+
+BOOT_TIMEOUT = 300
+INSTALL_TIMEOUT = 2400  # pacstrap downloads over a gigabyte
+LOGIN_TIMEOUT = 90
+MIRROR_ATTEMPTS = 3  # the CachyOS mirrors often reset connections during a big download
+PATH = "/usr/local/sbin:/usr/local/bin:/usr/bin"
+
+
+class TestError(Exception):
+    """The test cannot go on (as opposed to a failed check, which is only recorded)."""
+
+
+# ---- results ----
+class Results:
+    def __init__(self):
+        self.lines = []
+        self.failed = 0
+        self.passed = 0
+
+    def section(self, title):
+        self.line(f"\n== {title}")
+
+    def record(self, ok, name, detail=""):
+        if ok:
+            self.passed += 1
+        else:
+            self.failed += 1
+        text = f"  {'PASS' if ok else 'FAIL'}  {name}"
+        if detail and not ok:
+            text += "\n" + "\n".join(f"        {l}" for l in detail.strip().splitlines()[-15:])
+        self.line(text)
+
+    def info(self, text):
+        self.line(f"  info  {text}")
+
+    def line(self, text):
+        print(text, flush=True)
+        self.lines.append(text)
+
+    def save(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        (WORK / "results.txt").write_text("\n".join(self.lines) + "\n")
+
+
+# ---- QMP and guest agent ----
+def unix_connect(path, timeout):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    sock.connect(str(path))
+    return sock
+
+
+def read_json(sock, buf):
+    """One JSON message from the socket; buf holds what was read past its end."""
+    while b"\n" not in buf:
+        data = sock.recv(65536)
+        if not data:
+            raise ConnectionError("socket closed")
+        buf += data
+    line, _, rest = bytes(buf).partition(b"\n")
+    buf[:] = rest
+    return json.loads(line)
+
+
+def qmp(command, arguments=None):
+    with unix_connect(RUN / "qmp.sock", 30) as sock:
+        buf = bytearray()
+        read_json(sock, buf)  # greeting
+        sock.sendall(b'{"execute":"qmp_capabilities"}\n')
+        read_json(sock, buf)
+        sock.sendall(json.dumps({"execute": command, "arguments": arguments or {}}).encode() + b"\n")
+        while True:
+            reply = read_json(sock, buf)
+            if "event" in reply:
+                continue
+            if "error" in reply:
+                raise TestError(f"QMP {command}: {reply['error']['desc']}")
+            return reply["return"]
+
+
+def agent(command, arguments=None, timeout=30):
+    """One guest agent command. Raises OSError/ValueError when the agent does not answer."""
+    with unix_connect(RUN / "qga.sock", timeout) as sock:
+        # 0xFF resets the agent's parser; the sync id tells apart replies left in the channel
+        # by a client that disconnected early (the agent's answer to sync starts with 0xFF too)
+        sync_id = int(time.time() * 1000) & 0x7FFFFFFF
+        sock.sendall(b"\xff" + json.dumps(
+            {"execute": "guest-sync-delimited", "arguments": {"id": sync_id}}).encode() + b"\n")
+        buf = bytearray()
+        while True:
+            while b"\xff" not in buf:
+                data = sock.recv(65536)
+                if not data:
+                    raise ConnectionError("socket closed")
+                buf += data
+            buf[:] = buf[buf.index(b"\xff") + 1:]
+            if read_json(sock, buf).get("return") == sync_id:
+                break
+        sock.sendall(json.dumps({"execute": command, "arguments": arguments or {}}).encode() + b"\n")
+        reply = read_json(sock, buf)
+    if "error" in reply:
+        raise TestError(f"agent {command}: {reply['error']['desc']}")
+    return reply["return"]
+
+
+def agent_up():
+    try:
+        agent("guest-ping", timeout=3)
+        return True
+    except (OSError, ValueError, TestError):
+        return False
+
+
+def wait_for_agent(timeout=BOOT_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if agent_up():
+            return
+        time.sleep(3)
+    raise TestError(f"the guest agent did not come up in {timeout} s (see the last screenshot)")
+
+
+def guest(script, stdin=None, timeout=120):
+    """Runs a bash script as root in the guest; returns (exit code, stdout + stderr)."""
+    args = {"path": "/bin/bash", "arg": ["-c", f"export PATH={PATH} LANG=C.UTF-8; {script}"],
+            "capture-output": True}
+    if stdin is not None:
+        args["input-data"] = base64.b64encode(stdin.encode()).decode()
+    pid = agent("guest-exec", args)["pid"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = agent("guest-exec-status", {"pid": pid})
+        if status["exited"]:
+            out = base64.b64decode(status.get("out-data", "")) + base64.b64decode(status.get("err-data", ""))
+            return status.get("exitcode", -1), out.decode(errors="replace")
+        time.sleep(0.3)
+    raise TestError(f"guest command did not finish in {timeout} s: {script[:80]}")
+
+
+def guest_write(path, data, chunk=256 * 1024):
+    handle = agent("guest-file-open", {"path": path, "mode": "w"})
+    for start in range(0, len(data), chunk):
+        agent("guest-file-write", {"handle": handle,
+                                   "buf-b64": base64.b64encode(data[start:start + chunk]).decode()})
+    agent("guest-file-close", {"handle": handle})
+
+
+def screenshot(name):
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    path = SHOTS / f"{name}.png"
+    qmp("screendump", {"filename": str(path), "format": "png"})
+    return path
+
+
+def press(*keys):
+    for key in keys:
+        names = [{"type": "qcode", "data": k} for k in key.split("-")]
+        qmp("send-key", {"keys": names})
+        time.sleep(0.08)
+
+
+SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
+           '(': '9', ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left',
+           '}': 'bracket_right', ':': 'semicolon', '"': 'apostrophe', '<': 'comma',
+           '>': 'dot', '?': 'slash', '|': 'backslash', '~': 'grave_accent'}
+PLAIN = {'-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'bracket_right', ';': 'semicolon',
+         "'": 'apostrophe', ',': 'comma', '.': 'dot', '/': 'slash', '\\': 'backslash',
+         '`': 'grave_accent', ' ': 'spc', '\n': 'ret', '\t': 'tab'}
+
+
+def type_text(text):
+    for ch in text:
+        if ch in SHIFTED:
+            press(f"shift-{SHIFTED[ch]}")
+        elif ch in PLAIN:
+            press(PLAIN[ch])
+        elif ch.isupper():
+            press(f"shift-{ch.lower()}")
+        else:
+            press(ch)
+
+
+# ---- the VM ----
+def find_iso():
+    isos = sorted((SRC / "out").glob("pivos-dev-*.iso"), key=lambda p: p.stat().st_mtime)
+    if not isos:
+        raise TestError("no out/pivos-dev-*.iso, build it first: sudo ./build.sh --fast --dev")
+    return isos[-1]
+
+
+def warn_if_iso_stale(iso, results):
+    """Files baked into the ISO that the hot sync cannot replace."""
+    baked = ["build.sh", "packages/desktop.txt", "packages/live.txt", "packages/vm-guest.txt"]
+    newer = [f for f in baked if (SRC / f).stat().st_mtime > iso.stat().st_mtime]
+    if newer:
+        results.info(f"ISO {iso.name} is older than {', '.join(newer)}: "
+                     "these changes are NOT tested without a new build")
+
+
+def vm_pid():
+    try:
+        pid = int((RUN / "qemu.pid").read_text())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def vm_stop():
+    pid = vm_pid()
+    if pid is None:
+        return
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(50):
+        if vm_pid() is None:
+            return
+        time.sleep(0.2)
+    os.kill(pid, signal.SIGKILL)
+
+
+def new_disk(path=DISK, size=DISK_SIZE):
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(path), size], check=True)
+    if path == DISK:
+        shutil.copy(OVMF_VARS, VARS)
+        VARS.chmod(0o644)
+
+
+def vm_start(iso=None, extra_disk=None):
+    """Boots the test disk, with the ISO in the drive (and first in the boot order) if given."""
+    if vm_pid() is not None:
+        raise TestError("a test VM is already running (pivos-test vm stop)")
+    if not Path("/dev/kvm").exists():
+        raise TestError("/dev/kvm is missing")
+    RUN.mkdir(parents=True, exist_ok=True)
+    for sock in ("qmp.sock", "qga.sock"):
+        (RUN / sock).unlink(missing_ok=True)
+    cmd = [
+        "qemu-system-x86_64", "-name", "pivos-test", "-machine", "q35", "-enable-kvm",
+        "-cpu", "host", "-smp", str(VM_CPUS), "-m", str(VM_RAM_MIB),
+        "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
+        "-drive", f"if=pflash,format=raw,file={VARS}",
+        "-device", "virtio-vga", "-display", "none",
+        "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+        "-device", "virtio-serial-pci",
+        "-chardev", f"socket,id=qga0,path={RUN}/qga.sock,server=on,wait=off",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-qmp", f"unix:{RUN}/qmp.sock,server=on,wait=off",
+        "-drive", f"file={DISK},if=none,id=disk0,format=qcow2",
+        "-device", "virtio-blk-pci,drive=disk0,bootindex=1",
+        "-pidfile", str(RUN / "qemu.pid"), "-daemonize",
+    ]
+    if iso:
+        cmd += ["-drive", f"file={iso},if=none,id=cd0,media=cdrom,readonly=on",
+                "-device", "ide-cd,drive=cd0,bootindex=0"]
+    if extra_disk:
+        cmd += ["-drive", f"file={extra_disk},if=none,id=disk1,format=qcow2",
+                "-device", "virtio-blk-pci,drive=disk1"]
+    subprocess.run(cmd, check=True)
+    for _ in range(50):
+        if (RUN / "qmp.sock").exists() and (RUN / "qga.sock").exists():
+            return
+        time.sleep(0.1)
+    raise TestError("QEMU did not create its sockets")
+
+
+def boot(name, iso=None, extra_disk=None):
+    """Starts the VM and waits for the guest agent, leaves a screenshot if it never comes up."""
+    vm_start(iso=iso, extra_disk=extra_disk)
+    try:
+        wait_for_agent()
+    except TestError:
+        screenshot(f"{name}-boot-failed")
+        raise
+
+
+def shutdown_guest():
+    """Clean poweroff, so the disk is consistent for the next test."""
+    try:
+        agent("guest-shutdown", {"mode": "powerdown"})
+    except (OSError, ValueError, TestError):
+        pass  # the agent may go away before it answers
+    for _ in range(90):
+        if vm_pid() is None:
+            return
+        time.sleep(1)
+    vm_stop()
+
+
+def wait_until(script, timeout):
+    """Waits for a guest command to succeed. Returns False on timeout."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if guest(script)[0] == 0:
+            return True
+        time.sleep(2)
+    return False
+
+
+def check(results, name, script, expect=None):
+    """A guest command must succeed and, if given, its output must match the regex."""
+    code, out = guest(script)
+    ok = code == 0 and (expect is None or re.search(expect, out, re.M) is not None)
+    results.record(ok, name, f"exit code {code}\n{out}" + (f"\nexpected: {expect}" if expect else ""))
+    return ok
+
+
+def check_none(results, name, script):
+    """A guest command must print nothing (listings of things that should not exist)."""
+    code, out = guest(script)
+    results.record(code == 0 and not out.strip(), name, f"exit code {code}\n{out}")
+
+
+# ---- working tree -> live system ----
+def sync_tree(results):
+    """Puts the working tree's installer and data into the running live system."""
+    tar = subprocess.run(
+        ["tar", "-C", str(SRC), "--owner=0", "--group=0", "-czf", "-",
+         "installer/pivos-install", "packages", "skel", "bin", "plymouth"],
+        check=True, stdout=subprocess.PIPE).stdout
+    guest_write("/run/pivos-tree.tgz", tar)
+    code, out = guest("""set -e
+      mkdir -p /run/pivos-tree
+      tar -xzf /run/pivos-tree.tgz -C /run/pivos-tree
+      cd /run/pivos-tree
+      install -m755 installer/pivos-install /usr/local/bin/pivos-install
+      rm -rf /usr/share/pivos/packages /usr/share/pivos/skel /usr/share/pivos/bin /usr/share/pivos/plymouth
+      cp -a packages skel bin plymouth /usr/share/pivos/
+      rm -rf /run/pivos-tree /run/pivos-tree.tgz""")
+    if code != 0:
+        raise TestError(f"syncing the working tree failed:\n{out}")
+    results.info("installer, packages and skel taken from the working tree")
+
+
+def run_installer(answers, log_name, timeout):
+    """Runs pivos-install on a pty with typed-ahead answers; returns (exit code, log)."""
+    guest_write("/run/pivos-answers", ("\n".join(answers) + "\n").encode())
+    # started in the background: an install takes longer than one agent call should block;
+    # script gives it a terminal, like a user has (read -s, pacman progress)
+    code, out = guest("""rm -f /run/pivos-install.rc /run/pivos-install.log
+      SHELL=/bin/bash setsid bash -c '
+        script -qefc pivos-install /run/pivos-install.log </run/pivos-answers >/dev/null 2>&1
+        echo $? >/run/pivos-install.rc' >/dev/null 2>&1 </dev/null &
+      """)
+    if code != 0:
+        raise TestError(f"could not start the installer:\n{out}")
+    deadline = time.monotonic() + timeout
+    log_path = LOGS / f"{log_name}.log"
+    LOGS.mkdir(parents=True, exist_ok=True)
+    while time.monotonic() < deadline:
+        time.sleep(1 if timeout < 120 else 10)
+        code, rc = guest("cat /run/pivos-install.rc 2>/dev/null || true")
+        if rc.strip():
+            log = guest("cat /run/pivos-install.log")[1]
+            log_path.write_text(log)
+            return int(rc), log
+    log_path.write_text(guest("cat /run/pivos-install.log")[1])
+    screenshot(f"{log_name}-timeout")
+    raise TestError(f"the installer did not finish in {timeout} s, see {log_path}")
+
+
+# ---- checks ----
+def check_session(results, user, label):
+    """Desktop processes of a logged-in user, measured the way the README does."""
+    check(results, f"{label}: labwc runs as {user}", f"pgrep -u {user} -x labwc")
+    if not wait_until(f"pgrep -u {user} -x waybar", LOGIN_TIMEOUT):
+        results.record(False, f"{label}: waybar runs", "no waybar process")
+    else:
+        results.record(True, f"{label}: waybar runs")
+    check(results, f"{label}: PipeWire runs", f"pgrep -u {user} -x pipewire")
+    check_none(results, f"{label}: no failed units", "systemctl --failed --no-legend --plain")
+    time.sleep(20)  # let startup settle before measuring RAM
+    results.info(f"{label}: RAM used {guest('''free -m | awk '/^Mem:/ {print $3}' ''')[1].strip()} MB "
+                 f"(of {VM_RAM_MIB} MiB VM)")
+
+
+def graphical_login(results, label):
+    """Logs in on the ReGreet screen with the keyboard."""
+    if not wait_until("pgrep -x regreet", LOGIN_TIMEOUT):
+        results.record(False, f"{label}: login screen runs", guest("systemctl status greetd --no-pager")[1])
+        screenshot(f"{label}-no-greeter")
+        return False
+    results.record(True, f"{label}: login screen runs")
+    time.sleep(8)  # let the greeter draw and take focus
+    screenshot(f"{label}-greeter")
+    # two steps: the first screen has the user and session with Login focused, the password
+    # field comes after it
+    press("ret")
+    time.sleep(3)
+    screenshot(f"{label}-greeter-password")
+    type_text(PASSWORD)
+    press("ret")
+    ok = wait_until(f"pgrep -u {USER} -x labwc", LOGIN_TIMEOUT)
+    results.record(ok, f"{label}: password on the login screen starts labwc",
+                   guest("journalctl -b -u greetd --no-pager | tail -20")[1])
+    time.sleep(5)
+    screenshot(f"{label}-desktop" if ok else f"{label}-login-failed")
+    return ok
+
+
+def check_installed(results, label):
+    check(results, "kernel is linux-cachyos", "uname -r", r"cachyos")
+    check(results, "root is btrfs subvolume @", "findmnt -no FSTYPE,OPTIONS /", r"^btrfs .*subvol=/@(,|$)")
+    for mnt, sv in (("/home", "@home"), ("/var/log", "@log"), ("/var/cache/pacman/pkg", "@pkg"),
+                    ("/.snapshots", "@snapshots")):
+        check(results, f"{mnt} is subvolume {sv}", f"findmnt -no OPTIONS {mnt}", rf"subvol=/{sv}(,|$)")
+    check_none(results, "fstab has no subvolid=", "grep subvolid /etc/fstab || true")
+    check(results, "ESP is mounted on /efi", "findmnt -no FSTYPE /efi", r"^vfat$")
+    check(results, "fallback loader on the ESP", "test -f /efi/EFI/BOOT/BOOTX64.EFI")
+    check(results, "UEFI boot entry PivOS", "efibootmgr", r"PivOS")
+    check(results, "hostname", "cat /etc/hostname", rf"^{HOSTNAME}$")
+    check(results, "time zone", "readlink /etc/localtime", r"Europe/Prague$")
+    check(results, "language", "cat /etc/locale.conf", r"^LANG=en_US\.UTF-8$")
+    check(results, "locales generated", "locale -a", r"cs_CZ\.utf8")
+    check(results, "console keyboard", "cat /etc/vconsole.conf", r"^KEYMAP=us$")
+    check(results, "user is in wheel", f"id -nG {USER}", r"\bwheel\b")
+    check(results, "root is locked", "passwd -S root", r"^root L ")
+    check(results, "sudo works with the password",
+          f"runuser -u {USER} -- bash -c \"echo '{PASSWORD}' | sudo -S -k -p '' id -u\"", r"^0$")
+    check(results, "skel copied to the home", f"test -f /home/{USER}/.config/labwc/rc.xml")
+    for unit in ("NetworkManager", "systemd-timesyncd", "greetd", "fstrim.timer"):
+        check(results, f"{unit} is active", f"systemctl is-active {unit}", r"^active$")
+    check(results, "network and DNS work", "curl -sfI --max-time 15 https://archlinux.org")
+    check(results, "pacman has the CachyOS repos", "pacman-conf --repo-list", r"^cachyos$")
+    check(results, "multilib is enabled", "pacman-conf --repo-list", r"^multilib$")
+    check(results, "pacman databases sync", "pacman -Sy --noconfirm >/dev/null && pacman -Q linux-cachyos")
+    check(results, "chwd installed the qemu profile", "chwd --list-installed", r"qemu")
+    check(results, "Plymouth theme is pivos", "plymouth-set-default-theme", r"^pivos$")
+    check(results, "splash on the kernel command line", "cat /proc/cmdline", r"\bsplash\b")
+    check_none(results, "journal has no boot errors from PivOS units",
+               "journalctl -b -p err --no-pager -o cat -u greetd -u pivos-shutdown-wait || true")
+    if graphical_login(results, label):
+        check_session(results, USER, label)
+
+
+# ---- test suites ----
+def suite_static(results):
+    results.section("static")
+    scripts = ["build.sh", "installer/pivos-install", "tools/check_packages.sh",
+               "bin/pivos-clipboard-bridge"]
+    for script in scripts:
+        run = subprocess.run(["bash", "-n", script], cwd=SRC, capture_output=True, text=True)
+        results.record(run.returncode == 0, f"bash -n {script}", run.stderr)
+    if shutil.which("shellcheck"):
+        for script in scripts + ["skel/.bash_profile"]:
+            run = subprocess.run(["shellcheck", script], cwd=SRC, capture_output=True, text=True)
+            results.record(run.returncode == 0, f"shellcheck {script}", run.stdout)
+    else:
+        results.info("shellcheck is not installed, skipped")
+    run = subprocess.run(["tools/check_packages.sh"], cwd=SRC, capture_output=True, text=True)
+    results.record(run.returncode == 0, "package lists", run.stdout + run.stderr)
+
+
+def suite_live(results, args):
+    results.section("live ISO")
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    results.info(f"ISO: {iso.name}")
+    new_disk()
+    boot("live", iso=iso)
+    try:
+        check(results, "booted from the live ISO", "test -d /run/archiso")
+        check(results, "booted in UEFI mode", "test -d /sys/firmware/efi/efivars")
+        ok = wait_until("pgrep -u live -x labwc", LOGIN_TIMEOUT)
+        results.record(ok, "autologin starts labwc", guest("systemctl status getty@tty1 --no-pager")[1])
+        if ok:
+            check_session(results, "live", "live")
+        time.sleep(3)
+        screenshot("live-desktop")
+        check(results, "sudo works without a password", "runuser -u live -- sudo -n id -u", r"^0$")
+        check(results, "installer is in place", "test -x /usr/local/bin/pivos-install")
+        check_none(results, "no ModemManager", "pacman -Q modemmanager 2>/dev/null || true")
+    finally:
+        vm_stop()
+
+
+def expect_refusal(results, name, answers, message):
+    """The installer must exit with an error and this message; the disk stays untouched."""
+    code, log = run_installer(answers, f"refuse-{name}", 90)
+    results.record(code != 0 and re.search(message, log) is not None,
+                   f"refuses {name}", f"exit code {code}, expected '{message}'\n{log}")
+    code, out = guest("wipefs -n /dev/vda; lsblk -no NAME /dev/vda | tail -n +2")
+    results.record(code == 0 and not out.strip(), f"disk untouched after: {name}", out)
+
+
+def suite_refuse(results, args):
+    results.section("installer refuses bad input")
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    new_disk()
+    new_disk(SMALL_DISK, "4G")
+    boot("refuse", iso=iso, extra_disk=SMALL_DISK)
+    try:
+        if not args.no_sync:
+            sync_tree(results)
+        wait_until("pgrep -u live -x labwc", LOGIN_TIMEOUT)
+        code, out = guest("runuser -u live -- pivos-install </dev/null")
+        results.record(code != 0 and "run as root" in out, "refuses a non-root user", out)
+        good = [HOSTNAME, USER, PASSWORD, PASSWORD]
+        expect_refusal(results, "a missing disk", ["vdz"], r"does not exist")
+        expect_refusal(results, "the CD drive", ["sr0"], r"is not a whole disk")
+        expect_refusal(results, "a too small disk", ["vdb"], r"is too small")
+        expect_refusal(results, "an empty disk name", [""], r"no disk given")
+        expect_refusal(results, "a bad hostname", ["vda", "-bad_host"], r"invalid hostname")
+        expect_refusal(results, "a bad user name", ["vda", HOSTNAME, "Bad User"], r"invalid user name")
+        expect_refusal(results, "user root", ["vda", HOSTNAME, "root"], r"cannot be root")
+        expect_refusal(results, "an empty password", ["vda", HOSTNAME, USER, "", ""], r"cannot be empty")
+        expect_refusal(results, "different passwords", ["vda", HOSTNAME, USER, "a", "b"], r"do not match")
+        expect_refusal(results, "a wrong confirmation", ["vda", *good, "vda"], r"nothing was changed")
+    finally:
+        vm_stop()
+        SMALL_DISK.unlink(missing_ok=True)
+
+
+def mirror_failure(log):
+    """pacman gave up on downloads: a problem of the mirrors, says nothing about PivOS."""
+    return "failed to retrieve some files" in log and "failed retrieving file" in log
+
+
+def install(results, args, name, answers, iso, retry_answers=None):
+    """Boots the ISO, runs the installer on the test disk and powers off.
+
+    After a mirror failure it runs again in the same live system with retry_answers
+    (default: the same answers); @pkg keeps what was already downloaded.
+    """
+    boot(name, iso=iso)
+    try:
+        if not args.no_sync:
+            sync_tree(results)
+        started = time.monotonic()
+        for attempt in range(1, MIRROR_ATTEMPTS + 1):
+            code, log = run_installer(answers, name if attempt == 1 else f"{name}-try{attempt}",
+                                      INSTALL_TIMEOUT)
+            if code == 0 or not mirror_failure(log) or attempt == MIRROR_ATTEMPTS:
+                break
+            results.info(f"attempt {attempt}: package download failed on the mirrors, not a PivOS "
+                         f"bug; retrying with the packages downloaded so far")
+            answers = retry_answers or answers
+        results.record(code == 0, "installer finishes", f"exit code {code}\n{log}")
+        results.info(f"install took {(time.monotonic() - started) / 60:.1f} min, log: logs/{name}.log")
+        if code != 0:
+            raise TestError(f"the install failed, see {LOGS}/{name}.log")
+        check(results, "the new system is unmounted", "! mountpoint -q /mnt")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
+def suite_install(results, args):
+    results.section("fresh install")
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    new_disk()
+    # a retry finds the PivOS layout the first attempt created, so the installer asks what to
+    # do with it; "3" (dev: keep only the cache) leaves the wiped disk as the first attempt made it
+    install(results, args, "install", ["vda", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"], iso,
+            retry_answers=["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"])
+    boot("installed")
+    try:
+        check_installed(results, "installed")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
+def suite_check(results, args):
+    results.section("checks of the installed disk")
+    need_installed_disk()
+    boot("check")
+    try:
+        check_installed(results, "installed")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
+def need_installed_disk():
+    if not DISK.exists():
+        raise TestError(f"no installed disk ({DISK}), run: pivos-test install")
+    code = subprocess.run(["qemu-img", "check", "-q", str(DISK)]).returncode
+    if code != 0:
+        raise TestError(f"{DISK} failed qemu-img check")
+
+
+def leave_marker():
+    """Boots the installed disk and writes a file to the home and to the system."""
+    boot("before")
+    try:
+        code, out = guest(f"""set -e
+          runuser -u {USER} -- bash -c 'echo kept > ~/pivos-test-marker'
+          echo replaced > /etc/pivos-test-marker
+          find /var/cache/pacman/pkg -name '*.pkg.tar.zst' | wc -l""")
+        if code != 0:
+            raise TestError(f"could not write the marker files:\n{out}")
+        shutdown_guest()
+        return int(out.strip())
+    finally:
+        vm_stop()
+
+
+def suite_reinstall(results, args):
+    results.section("reinstall (option 1)")
+    need_installed_disk()
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    cached = leave_marker()
+    results.info(f"{cached} packages in the cache before the reinstall")
+    # the user name and hostname keep their defaults; empty = option 1
+    install(results, args, "reinstall", ["vda", "", HOSTNAME, "", PASSWORD, PASSWORD, "/dev/vda"], iso)
+    boot("reinstalled")
+    try:
+        check(results, "the file in /home is kept", f"cat /home/{USER}/pivos-test-marker", r"^kept$")
+        check(results, "the home still belongs to the user",
+              f"stat -c %U /home/{USER}/pivos-test-marker", rf"^{USER}$")
+        check(results, "the system is replaced", "test ! -e /etc/pivos-test-marker")
+        check(results, "the package cache is kept",
+              "find /var/cache/pacman/pkg -name '*.pkg.tar.zst' | wc -l", r"^[1-9][0-9]*$")
+        check_installed(results, "reinstalled")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
+def suite_keep_cache(results, args):
+    results.section("fresh install keeping the cache (option 3)")
+    need_installed_disk()
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    leave_marker()
+    install(results, args, "keep-cache", ["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"], iso)
+    boot("keep-cache-installed")
+    try:
+        check(results, "the home is new", f"test ! -e /home/{USER}/pivos-test-marker")
+        check(results, "the package cache is kept",
+              "find /var/cache/pacman/pkg -name '*.pkg.tar.zst' | wc -l", r"^[1-9][0-9]*$")
+        check_installed(results, "keep-cache")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
+# ---- manual control ----
+def cmd_vm(args):
+    if args.action == "start":
+        if args.blank or not DISK.exists():
+            new_disk()
+        vm_start(iso=find_iso() if args.iso else None)
+        wait_for_agent()
+        print("VM is up")
+    elif args.action == "stop":
+        vm_stop()
+    elif vm_pid() is None:
+        raise TestError("no VM is running (pivos-test vm start)")
+    elif args.action == "exec":
+        code, out = guest(" ".join(args.rest), timeout=args.timeout)
+        print(out, end="")
+        return code
+    elif args.action == "screenshot":
+        print(screenshot(args.rest[0] if args.rest else f"manual-{time.strftime('%H%M%S')}"))
+    elif args.action == "keys":
+        press(*args.rest)
+    elif args.action == "type":
+        type_text(" ".join(args.rest))
+    return 0
+
+
+SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
+          "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache}
+ALL = ["static", "live", "refuse", "install", "reinstall"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in [*SUITES, "all"]:
+        p = sub.add_parser(name)
+        p.add_argument("--no-sync", action="store_true",
+                       help="test the ISO as built, without copying the working tree into it")
+    vm = sub.add_parser("vm")
+    vm.add_argument("action", choices=["start", "stop", "exec", "screenshot", "keys", "type"])
+    vm.add_argument("rest", nargs="*")
+    vm.add_argument("--iso", action="store_true", help="start: boot the ISO instead of the disk")
+    vm.add_argument("--blank", action="store_true", help="start: with a new empty disk")
+    vm.add_argument("--timeout", type=int, default=600, help="exec: seconds to wait")
+    args = parser.parse_args()
+    WORK.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if args.command == "vm":
+            return cmd_vm(args)
+    except TestError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 2
+
+    results = Results()
+    for name in ALL if args.command == "all" else [args.command]:
+        try:
+            if name == "static":
+                suite_static(results)
+            else:
+                SUITES[name](results, args)
+        except (TestError, OSError, ValueError, subprocess.CalledProcessError) as err:
+            results.record(False, f"{name}: stopped", str(err))
+            break
+    results.line(f"\n{results.passed} passed, {results.failed} failed. Details: {WORK}")
+    results.save()
+    return 1 if results.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

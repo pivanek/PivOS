@@ -69,6 +69,8 @@ skel/          desktop configuration (labwc) for the live user and new users
 plymouth/pivos/  boot and shutdown animation (Plymouth theme)
 tools/
   check_packages.sh  checks that every listed package exists in the Arch repositories
+tests/
+  pivos-test     automated tests in a headless VM (no root needed)
 packages/      package lists, one package per line (# starts a comment)
   base.txt       always installed: kernel, firmware, networking, browser, file manager
   desktop.txt    always installed: labwc desktop, PipeWire, fonts
@@ -108,6 +110,28 @@ replaced and `/home` is kept. A dev ISO also keeps the package cache and offers 
 fresh install that keeps only the cache.
 
 > ⚠️ The installer erases the selected disk. Always test it in a virtual machine first.
+
+### Automated tests
+
+`tests/pivos-test` runs the dev ISO in a headless QEMU/KVM VM, without root and without
+touching any real disk (the VM only has qcow2 files from `out/test/`). It needs a dev ISO
+in `out/`; the current `installer/`, `packages/`, `skel/`, `bin/` and `plymouth/` are copied
+into the running live system, so changing those needs no new ISO. Changes to `build.sh` or
+to the live package lists do.
+
+```
+sudo ./build.sh --fast --dev
+tests/pivos-test static      # syntax, shellcheck, package lists (no VM)
+tests/pivos-test live        # the live ISO boots into labwc
+tests/pivos-test refuse      # the installer stops on bad input, the disk stays untouched
+tests/pivos-test install     # fresh install, boot, graphical login, system checks
+tests/pivos-test check       # only the checks of install, on its disk (no download)
+tests/pivos-test reinstall   # reinstall of that disk: /home and the cache are kept
+tests/pivos-test all         # all of the above
+tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
+```
+
+Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
 
 ## Disclaimer
 

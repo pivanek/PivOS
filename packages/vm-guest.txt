@@ -5,3 +5,5 @@ spice-vdagent
 wl-clipboard
 xclip
 clipnotify
+# Lets the host run commands in the VM (automated tests: tests/pivos-test)
+qemu-guest-agent
