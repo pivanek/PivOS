@@ -132,8 +132,13 @@ sed -i '/^file_permissions=(/a\
   ["/usr/local/bin/pivos-install"]="0:0:755"' "$BUILD/profiledef.sh"
 
 # 7) build
-rm -f "$OUT"/pivos-*.iso
+# only the previous ISO of the same kind: a release build keeps the dev ISO (tests) and back
+if (( DEV )); then
+  rm -f "$OUT"/pivos-dev-*.iso
+else
+  rm -f "$OUT"/pivos-[0-9]*.iso
+fi
 mkarchiso -v -w "$WORK" -o "$OUT" "$BUILD"
 # give out/ to whoever ran sudo (otherwise it could only be deleted with sudo)
 chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
-echo "Done: $(ls "$OUT"/pivos-*.iso)"
+echo "Done: $(ls -t "$OUT"/pivos-*.iso | head -1)"
