@@ -31,6 +31,9 @@ Manual control of one VM (it keeps running between the commands):
   pivos-test vm type 'text'                type text
   pivos-test vm stop
 
+Add --watch to any suite (or to "vm start") to see the VM's screen in a window while the
+test drives it; it needs the QEMU GTK display (qemu-desktop). Do not type into the window.
+
 Results are in out/test/: results.txt, shots/*.png and logs/*.log.
 """
 
@@ -76,6 +79,7 @@ INSTALL_TIMEOUT = 2400  # pacstrap downloads over a gigabyte
 LOGIN_TIMEOUT = 90
 MIRROR_ATTEMPTS = 3  # the CachyOS mirrors often reset connections during a big download
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/bin"
+WATCH = False  # --watch: show the VM's screen in a window (needs qemu-ui-gtk from qemu-desktop)
 
 
 class TestError(Exception):
@@ -310,6 +314,25 @@ def remove_scratch_disk():
     vars_of(SCRATCH_DISK).unlink(missing_ok=True)
 
 
+def display_device():
+    """virtio-vga is a separate package on Arch (qemu-hw-display-virtio-vga, in qemu-desktop);
+    without it the built-in standard VGA works too (screenshots, KMS in the guest)."""
+    devices = subprocess.run(["qemu-system-x86_64", "-device", "help"],
+                             capture_output=True, text=True).stdout
+    return "virtio-vga" if 'name "virtio-vga"' in devices else "VGA"
+
+
+def display_args():
+    if not WATCH:
+        return ["-display", "none"]
+    displays = subprocess.run(["qemu-system-x86_64", "-display", "help"],
+                              capture_output=True, text=True).stdout
+    if "gtk" not in displays.split():
+        raise TestError("--watch needs the QEMU GTK window: sudo pacman -S qemu-desktop")
+    # zoom-to-fit: the window can be resized; the test keeps driving the VM through QMP
+    return ["-display", "gtk,zoom-to-fit=on"]
+
+
 def vm_start(iso=None, extra_disk=None, disk=DISK):
     """Boots the test disk, with the ISO in the drive (and first in the boot order) if given."""
     if vm_pid() is not None:
@@ -324,7 +347,7 @@ def vm_start(iso=None, extra_disk=None, disk=DISK):
         "-cpu", "host", "-smp", str(VM_CPUS), "-m", str(VM_RAM_MIB),
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
         "-drive", f"if=pflash,format=raw,file={vars_of(disk)}",
-        "-device", "virtio-vga", "-display", "none",
+        "-device", display_device(), *display_args(),
         "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
         "-device", "virtio-serial-pci",
         "-chardev", f"socket,id=qga0,path={RUN}/qga.sock,server=on,wait=off",
@@ -332,7 +355,7 @@ def vm_start(iso=None, extra_disk=None, disk=DISK):
         "-qmp", f"unix:{RUN}/qmp.sock,server=on,wait=off",
         "-drive", f"file={disk},if=none,id=disk0,format=qcow2",
         "-device", "virtio-blk-pci,drive=disk0,bootindex=1",
-        "-pidfile", str(RUN / "qemu.pid"), "-daemonize",
+        "-pidfile", str(RUN / "qemu.pid"),
     ]
     if iso:
         cmd += ["-drive", f"file={iso},if=none,id=cd0,media=cdrom,readonly=on",
@@ -340,7 +363,13 @@ def vm_start(iso=None, extra_disk=None, disk=DISK):
     if extra_disk:
         cmd += ["-drive", f"file={extra_disk},if=none,id=disk1,format=qcow2",
                 "-device", "virtio-blk-pci,drive=disk1"]
-    subprocess.run(cmd, check=True)
+    if WATCH:
+        # a window cannot be combined with -daemonize: run it detached from the test instead,
+        # the pid file still tells vm_stop which process to end
+        log = open(LOGS / "qemu.log", "a")
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    else:
+        subprocess.run([*cmd, "-daemonize"], check=True)
     for _ in range(50):
         if (RUN / "qmp.sock").exists() and (RUN / "qga.sock").exists():
             return
@@ -355,6 +384,7 @@ def boot(name, iso=None, extra_disk=None, disk=DISK):
         wait_for_agent()
     except TestError:
         screenshot(f"{name}-boot-failed")
+        vm_stop()  # the callers' cleanup only covers a VM that came up
         raise
 
 
@@ -905,14 +935,20 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--no-sync", action="store_true",
                        help="test the ISO as built, without copying the working tree into it")
+        p.add_argument("--watch", action="store_true",
+                       help="show the VM's screen in a window while the test runs (do not type into it)")
     vm = sub.add_parser("vm")
     vm.add_argument("action", choices=["start", "stop", "exec", "screenshot", "keys", "type"])
     vm.add_argument("rest", nargs="*")
     vm.add_argument("--iso", action="store_true", help="start: boot the ISO instead of the disk")
     vm.add_argument("--blank", action="store_true", help="start: with a new empty disk")
+    vm.add_argument("--watch", action="store_true", help="start: show the VM's screen in a window")
     vm.add_argument("--timeout", type=int, default=600, help="exec: seconds to wait")
     args = parser.parse_args()
+    global WATCH
+    WATCH = args.watch
     WORK.mkdir(parents=True, exist_ok=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
 
     try:
         if args.command == "vm":
