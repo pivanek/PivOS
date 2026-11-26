@@ -482,6 +482,21 @@ arch-chroot /mnt mkinitcpio -P   # rebuild the initramfs with the hook and the t
 install -Dm644 "$THEME_DIR/../pivos-shutdown-wait.service" /mnt/etc/systemd/system/pivos-shutdown-wait.service
 arch-chroot /mnt systemctl enable pivos-shutdown-wait.service
 
+# ---- shutdown timeout ----
+# an app ignoring SIGTERM (seen with Discord) would hold up the shutdown for the default 90 s;
+# units with their own TimeoutStopSec keep it
+for manager in system user; do
+  install -d "/mnt/etc/systemd/$manager.conf.d"
+  printf '[Manager]\nDefaultTimeoutStopSec=10s\n' > "/mnt/etc/systemd/$manager.conf.d/10-pivos-timeout.conf"
+done
+
+# ---- halt powers off ----
+# "halt" only stops the CPU and leaves the machine on with a black screen, so it has to be
+# switched off with the power button; on a desktop nobody wants that, so halt = poweroff
+install -d /mnt/etc/systemd/system/systemd-halt.service.d
+printf '[Unit]\nSuccessAction=poweroff-force\n' \
+  > /mnt/etc/systemd/system/systemd-halt.service.d/10-pivos-poweroff.conf
+
 # ---- bootloader ----
 echo ">> Installing GRUB"
 # name shown in the boot menu ("PivOS" instead of "Arch")

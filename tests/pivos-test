@@ -509,11 +509,20 @@ def check_installed(results, label):
     check(results, "multilib is enabled", "pacman-conf --repo-list", r"^multilib$")
     check(results, "pacman databases sync", "pacman -Sy --noconfirm >/dev/null && pacman -Q linux-cachyos")
     check(results, "chwd installed the qemu profile", "chwd --list-installed", r"qemu")
+    check(results, "services get 10 s to stop", "systemctl show -p DefaultTimeoutStopUSec --value", r"^10s$")
+    # a service ignoring SIGTERM is really killed after the timeout (--collect: no failed unit left)
+    check(results, "a stuck service is killed after 10 s",
+          "systemd-run -q --collect --unit=pivos-stuck sh -c 'trap \"\" TERM; while :; do sleep 1; done' && sleep 2 "
+          "&& s=$(date +%s) && systemctl stop pivos-stuck; echo $(( $(date +%s) - s ))", r"^(9|1[0-3])$")
     check(results, "Plymouth theme is pivos", "plymouth-set-default-theme", r"^pivos$")
     check(results, "splash on the kernel command line", "cat /proc/cmdline", r"\bsplash\b")
     check_none(results, "journal has no boot errors from PivOS units",
                "journalctl -b -p err --no-pager -o cat -u greetd -u pivos-shutdown-wait || true")
     if graphical_login(results, label):
+        # set by the installer only, the live ISO keeps the systemd default
+        check(results, f"{label}: user apps get 10 s to stop",
+              f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) "
+              "systemctl --user show -p DefaultTimeoutStopUSec --value", r"^10s$")
         check_session(results, USER, label)
 
 
