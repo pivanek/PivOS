@@ -17,6 +17,8 @@ grub
 efibootmgr
 # System
 networkmanager
+# firewall: default-deny inbound, configured and enabled by the installer
+nftables
 sudo
 nano
 git

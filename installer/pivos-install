@@ -435,6 +435,46 @@ echo ">> Enabling services"
 arch-chroot /mnt systemctl enable NetworkManager.service systemd-timesyncd.service fstrim.timer \
   bluetooth.service
 
+# ---- firewall ----
+echo ">> Firewall: nftables (drop inbound, allow outbound)"
+# A desktop runs no public services, so nothing is opened here. To expose one
+# later, add an accept rule to the "input" chain (e.g. `tcp dport 22 accept`).
+# Docker and libvirt manage their own forward/NAT rules, so the forward hook is
+# left to them: traffic to containers and VMs does not pass through this host
+# "input" chain. The virbr0/docker0 rules let guests reach the host's own
+# DHCP/DNS on those bridges (the interfaces may not exist yet, which is fine).
+cat > /mnt/etc/nftables.conf <<'EOF'
+#!/usr/bin/nft -f
+
+flush ruleset
+
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		ct state established,related accept   # replies to our own connections
+		ct state invalid drop
+		iif "lo" accept                       # loopback
+
+		# ICMP/ICMPv6: ping and, for IPv6, neighbor discovery (must be allowed)
+		ip protocol icmp accept
+		ip6 nexthdr icmpv6 accept
+
+		# let libvirt VMs / Docker containers reach host DHCP/DNS on their bridges
+		iifname "virbr0" accept
+		iifname "docker0" accept
+
+		# everything else falls through to "policy drop"
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}
+EOF
+chmod 644 /mnt/etc/nftables.conf
+arch-chroot /mnt systemctl enable nftables.service
+
 echo ">> Graphical login: greetd + ReGreet"
 # greetd runs the login screen ReGreet as the user "greeter" inside the kiosk compositor
 # cage (-s: allow switching to text consoles with Ctrl+Alt+F2...); ReGreet lists the
