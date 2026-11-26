@@ -20,7 +20,8 @@ Test suites:
   pivos-test reinstall          reinstall of the disk from "install": /home and cache are kept
   pivos-test keep-cache         dev option 3 on the disk from "install": only the cache is kept
   pivos-test layers             reinstall of that disk with all optional layers
-  pivos-test all                static, live, refuse, install, reinstall, layers
+  pivos-test dualboot           install to a partition next to a fake Windows on its own disk
+  pivos-test all                static, live, refuse, install, reinstall, layers, dualboot
 
 Manual control of one VM (it keeps running between the commands):
   pivos-test vm start [--iso] [--blank]    boot the test disk, or the ISO with --iso
@@ -56,6 +57,7 @@ RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pivos-test"
 DISK = WORK / "disk.qcow2"
 SCRATCH_DISK = WORK / "scratch.qcow2"  # for suites that install nothing: DISK keeps the install
 SMALL_DISK = WORK / "small.qcow2"
+DUAL_DISK = WORK / "dualboot.qcow2"  # fake Windows + PivOS on one disk
 OVMF_CODE = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
 OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
 
@@ -612,13 +614,13 @@ def mirror_failure(log):
     return "failed to retrieve some files" in log and "failed retrieving file" in log
 
 
-def install(results, args, name, answers, iso, retry_answers=None):
+def install(results, args, name, answers, iso, retry_answers=None, disk=DISK):
     """Boots the ISO, runs the installer on the test disk and powers off.
 
     After a mirror failure it runs again in the same live system with retry_answers
     (default: the same answers); @pkg keeps what was already downloaded.
     """
-    boot(name, iso=iso)
+    boot(name, iso=iso, disk=disk)
     try:
         if not args.no_sync:
             sync_tree(results)
@@ -778,6 +780,93 @@ def suite_keep_cache(results, args):
         vm_stop()
 
 
+# what must not change on the fake Windows disk: the partition table, the Windows boot files,
+# and the "C:" drive (vda3); works in the live ISO and in the installed system. The Windows boot
+# entry is not compared: OVMF itself drops it on the next boot (a VM with no PivOS involved
+# showed it), real firmware keeps it
+WINDOWS_STATE = """partx -g -o NR,START,END /dev/vda | awk '$1 <= 3'
+  esp=$(findmnt -nro TARGET /dev/vda1 | head -1)   # the installed system has it on /efi
+  if [ -z "$esp" ]; then esp=/run/win-esp; mkdir -p $esp; mount -o ro /dev/vda1 $esp; fi
+  sha256sum $esp/EFI/Microsoft/Boot/bootmgfw.efi $esp/EFI/Microsoft/Boot/BCD $esp/EFI/BOOT/BOOTX64.EFI | cut -d' ' -f1
+  if [ $esp = /run/win-esp ]; then umount $esp; fi
+  sha256sum /dev/vda3 | cut -d' ' -f1"""
+
+
+def suite_dualboot(results, args):
+    results.section("install to a partition next to Windows")
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    new_boot_disk(DUAL_DISK)
+    # a disk laid out like Windows does it: ESP 100 MiB, Microsoft reserved, C:, and a
+    # partition the user created for PivOS in Disk Management (formatted, as Windows offers)
+    boot("dualboot-prepare", iso=iso, disk=DUAL_DISK)
+    try:
+        if not args.no_sync:
+            sync_tree(results)
+        code, out = guest("""set -e
+          sgdisk -n1:0:+100M -t1:ef00 -c1:'EFI system partition' \
+                 -n2:0:+16M  -t2:0c01 -c2:'Microsoft reserved partition' \
+                 -n3:0:+1G   -t3:0700 -c3:'Basic data partition' \
+                 -n4:0:0     -t4:0700 -c4:'Basic data partition' /dev/vda
+          partprobe /dev/vda && udevadm settle
+          mkfs.fat -F32 -n SYSTEM /dev/vda1
+          mkfs.fat -F32 -n WINDOWS /dev/vda3
+          mkfs.fat -F32 -n NEWVOLUME /dev/vda4
+          mkdir -p /run/win && mount /dev/vda1 /run/win
+          mkdir -p /run/win/EFI/Microsoft/Boot /run/win/EFI/BOOT
+          head -c 1M /dev/urandom > /run/win/EFI/Microsoft/Boot/bootmgfw.efi
+          # os-prober counts it as Windows only with the boot configuration store next to it
+          head -c 32K /dev/urandom > /run/win/EFI/Microsoft/Boot/BCD
+          cp /run/win/EFI/Microsoft/Boot/bootmgfw.efi /run/win/EFI/BOOT/BOOTX64.EFI
+          umount /run/win
+          mount /dev/vda3 /run/win && head -c 50M /dev/urandom > /run/win/users-data && umount /run/win
+          efibootmgr -q -c -d /dev/vda -p 1 -L 'Windows Boot Manager' -l '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'
+          sync""", timeout=300)
+        if code != 0:
+            raise TestError(f"could not create the fake Windows disk:\n{out}")
+        code, before = guest(WINDOWS_STATE, timeout=300)
+        if code != 0:
+            raise TestError(f"could not read the fake Windows state:\n{before}")
+        wait_until("pgrep -u live -x labwc", LOGIN_TIMEOUT)
+        # the Windows partitions themselves are refused; nothing may change on the way
+        for name, part, message in (("the ESP", "vda1", r"is an EFI, Microsoft reserved"),
+                                    ("Microsoft reserved", "vda2", r"is an EFI, Microsoft reserved"),
+                                    ("a wrong confirmation", "vda4", r"nothing was changed")):
+            answers = [part, HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"]
+            code, log = run_installer(answers, f"dualboot-refuse-{part}", 90)
+            results.record(code != 0 and re.search(message, log) is not None,
+                           f"refuses {name} ({part})", f"exit code {code}, expected '{message}'\n{log}")
+        code, log = guest("cat /run/pivos-install.log")
+        results.record("Windows found" in log, "the plan says Windows was found", log)
+        results.record("holds a vfat filesystem labelled 'NEWVOLUME'" in log,
+                       "the plan warns that the partition's contents are erased", log)
+        code, out = guest(WINDOWS_STATE, timeout=300)
+        results.record(out == before, "Windows untouched after the refusals", f"before:\n{before}\nafter:\n{out}")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+    answers = ["vda4", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda4"]
+    install(results, args, "dualboot", answers, iso, disk=DUAL_DISK,
+            retry_answers=["vda4", "3", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda4"])
+    boot("dualboot-installed", disk=DUAL_DISK)
+    try:
+        code, out = guest(WINDOWS_STATE, timeout=300)
+        results.record(out == before, "Windows untouched: partition table, boot files, C:",
+                       f"before:\n{before}\nafter:\n{out}")
+        check(results, "root is on the chosen partition", "findmnt -no SOURCE /", r"^/dev/vda4\[/@\]$")
+        check(results, "the Windows ESP is shared on /efi", "findmnt -no SOURCE /efi", r"^/dev/vda1$")
+        check(results, "GRUB is on the shared ESP", "test -f /efi/EFI/PivOS/grubx64.efi")
+        check(results, "PivOS is the first boot entry", "efibootmgr",
+              r"BootOrder: (\w+)[\s\S]*Boot\1\* PivOS")
+        check(results, "the boot menu offers Windows", "grep -i 'windows' /boot/grub/grub.cfg", r"Windows Boot Manager")
+        check(results, "hardware clock in local time like Windows", "tail -1 /etc/adjtime", r"^LOCAL$")
+        check_installed(results, "dualboot")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
 # ---- manual control ----
 def cmd_vm(args):
     if args.action == "start":
@@ -805,8 +894,8 @@ def cmd_vm(args):
 
 SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
           "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
-          "layers": suite_layers}
-ALL = ["static", "live", "refuse", "install", "reinstall", "layers"]
+          "layers": suite_layers, "dualboot": suite_dualboot}
+ALL = ["static", "live", "refuse", "install", "reinstall", "layers", "dualboot"]
 
 
 def main():

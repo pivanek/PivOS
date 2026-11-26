@@ -106,11 +106,17 @@ development, gaming, virtualization and X11 layers, shows a plan and asks for co
 before anything is changed. Then remove the ISO and reboot.
 
 
+**Next to Windows:** give a partition instead of a disk (e.g. `nvme0n1p5`). Only that
+partition is formatted; GRUB is added to the existing EFI system partition and its boot
+menu also offers Windows. Prepare it in Windows: shrink C: in Disk Management, create a
+partition in the free space (any format, it is erased), turn off Fast Startup, and turn
+off Secure Boot in the firmware settings.
+
 If the disk already holds PivOS, the installer offers a reinstall: the system is
 replaced and `/home` is kept. A dev ISO also keeps the package cache and offers a
 fresh install that keeps only the cache.
 
-> ⚠️ The installer erases the selected disk. Always test it in a virtual machine first.
+> ⚠️ The installer erases the selected disk or partition. Always test it in a virtual machine first.
 
 ### Automated tests
 
@@ -129,6 +135,7 @@ tests/pivos-test install     # fresh install, boot, graphical login, system chec
 tests/pivos-test check       # only the checks of install, on its disk (no download)
 tests/pivos-test reinstall   # reinstall of that disk: /home and the cache are kept
 tests/pivos-test layers      # reinstall of that disk with all optional layers
+tests/pivos-test dualboot    # install to a partition next to a fake Windows, which stays untouched
 tests/pivos-test all         # all of the above
 tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
 ```

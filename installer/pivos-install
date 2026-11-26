@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# PivOS installer: installs PivOS to a whole disk (UEFI, btrfs, GRUB).
-# If the disk already holds PivOS, it offers a reinstall that replaces the system
-# and keeps /home and the package cache.
+# PivOS installer: installs PivOS to a whole disk, or to one partition next to another
+# system such as Windows (UEFI, btrfs, GRUB).
+# On a partition only that partition is formatted; the existing EFI system partition of
+# the disk is shared (GRUB is added to it) and GRUB also offers the other systems.
+# If the disk or partition already holds PivOS, it offers a reinstall that replaces the
+# system and keeps /home and the package cache.
 # Run it in the live ISO: sudo pivos-install
 # In a dev ISO (build.sh --dev) it also installs VM guest tools, keeps the package
 # cache and offers a fresh install that keeps only the cache (faster testing).
-# WARNING: erases the selected disk. Test it in a virtual machine first.
+# WARNING: erases the selected disk or partition. Test it in a virtual machine first.
 set -euo pipefail
 
 # ---- settings ----
@@ -13,7 +16,8 @@ HOSTNAME_DEFAULT=pivos              # offered when asking for the hostname
 TIMEZONE=Europe/Prague              # a file in /usr/share/zoneinfo
 LOCALES=(en_US.UTF-8 cs_CZ.UTF-8)   # the first one becomes the system language
 KEYMAP=us                           # console keyboard layout
-MIN_DISK_GIB=16                     # smallest disk the installer accepts
+MIN_DISK_GIB=16                     # smallest disk or partition the installer accepts
+MIN_ESP_FREE_MIB=16                 # free space GRUB needs on a shared EFI system partition
 PKG_DIR=/usr/share/pivos/packages   # package lists, copied into the ISO by build.sh
 SKEL_DIR=/usr/share/pivos/skel      # dotfiles for the new user
 THEME_DIR=/usr/share/pivos/plymouth/pivos   # boot animation (Plymouth theme)
@@ -31,7 +35,7 @@ part() { if [[ $1 == *[0-9] ]]; then echo "${1}p$2"; else echo "${1}$2"; fi; }
 # or FAILED and exits with the error message
 check() {
   local desc=$1 err=$2; shift 2
-  printf '  %-42s' "$desc"
+  printf '  %-56s' "$desc"
   if "$@" >/dev/null 2>&1; then echo "OK"; else echo "FAILED"; die "$err"; fi
 }
 
@@ -108,15 +112,23 @@ fi
 
 # ---- disk selection ----
 echo
-echo "Disks in this computer:"
-lsblk -d -e 7,11 -o NAME,SIZE,MODEL,TRAN   # whole disks only, without loop (7) and CD (11)
+echo "Disks and partitions in this computer:"
+lsblk -e 7,11 -o NAME,SIZE,FSTYPE,LABEL,MODEL,TRAN   # without loop (7) and CD (11)
 echo
-read -rp "Disk to install to (e.g. vda, sda, nvme0n1): " DISK
-[[ -n $DISK ]] || die "no disk given"
-[[ $DISK == /dev/* ]] || DISK=/dev/$DISK
+echo "A whole disk is erased. To install next to Windows, give a partition (e.g. nvme0n1p5):"
+echo "only that partition is formatted, the EFI system partition of the disk is shared."
+read -rp "Disk or partition to install to (e.g. vda, sda, nvme0n1, nvme0n1p5): " TARGET
+[[ -n $TARGET ]] || die "no disk given"
+[[ $TARGET == /dev/* ]] || TARGET=/dev/$TARGET
+
+# GPT partition type GUIDs (lsblk PARTTYPE)
+GUID_ESP=c12a7328-f81f-11d2-ba4b-00a0c93ec93b       # EFI system partition
+GUID_MSR=e3c9e316-0b5c-4db8-817d-f92df00215ae       # Microsoft reserved
+GUID_WINRE=de94bba4-06d1-4d40-a16a-bfd50179d6ac     # Windows recovery
+GUID_BIOSBOOT=21686148-6449-6e6f-744e-656564454649  # GRUB BIOS boot
 
 # helpers for the disk checks below
-is_whole_disk() { [[ $(lsblk -dno TYPE "$1") == disk ]]; }
+is_disk_or_partition() { [[ $(lsblk -dno TYPE "$1") == @(disk|part) ]]; }
 # false if the disk holds the medium the live ISO was booted from (USB stick);
 # the medium is not mounted when booted from CD or with copytoram
 is_not_live_medium() {
@@ -125,26 +137,71 @@ is_not_live_medium() {
   [[ /dev/$(lsblk -no PKNAME "$src" 2>/dev/null) != "$1" ]]
 }
 is_unmounted() { [[ -z $(lsblk -no MOUNTPOINTS "$1" | tr -d '[:space:]') ]]; }
+part_type() { lsblk -dno PARTTYPE "$1"; }
+is_not_system_partition() { [[ $(part_type "$1") != @($GUID_ESP|$GUID_MSR|$GUID_WINRE|$GUID_BIOSBOOT) ]]; }
+is_not_bitlocker() { [[ $(blkid -s TYPE -o value "$1") != BitLocker ]]; }
 
-echo ">> Checking $DISK"
-check "exists" "$DISK does not exist" \
-  test -b "$DISK"
-check "is a whole disk" "$DISK is not a whole disk (partition, CD or loop?)" \
-  is_whole_disk "$DISK"
-check "is not the live ISO medium" "$DISK is the medium the live ISO is running from" \
+echo ">> Checking $TARGET"
+check "exists" "$TARGET does not exist" \
+  test -b "$TARGET"
+check "is a whole disk or a partition" "$TARGET is not a whole disk or a partition (CD or loop?)" \
+  is_disk_or_partition "$TARGET"
+if [[ $(lsblk -dno TYPE "$TARGET") == part ]]; then
+  ON_PARTITION=1
+  ROOT=$TARGET
+  DISK=/dev/$(lsblk -dno PKNAME "$ROOT")
+else
+  ON_PARTITION=0
+  DISK=$TARGET
+fi
+check "is not the live ISO medium" "$TARGET is on the medium the live ISO is running from" \
   is_not_live_medium "$DISK"
-check "nothing on it is mounted" "something on $DISK is mounted, unmount it first (lsblk $DISK)" \
-  is_unmounted "$DISK"
-SIZE_GIB=$(( $(lsblk -bdno SIZE "$DISK") / 1024**3 ))
-check "size at least $MIN_DISK_GIB GiB (has $SIZE_GIB GiB)" "$DISK is too small" \
+check "nothing on it is mounted" "something on $TARGET is mounted, unmount it first (lsblk $TARGET)" \
+  is_unmounted "$TARGET"
+if (( ON_PARTITION )); then
+  check "the disk has a GPT partition table" "$DISK has no GPT partition table (an MBR disk boots in BIOS mode, which is not supported yet)" \
+    test "$(lsblk -dno PTTYPE "$DISK")" = gpt
+  check "is not a system partition (EFI, Windows)" "$ROOT is an EFI, Microsoft reserved, Windows recovery or BIOS boot partition; create a separate partition for PivOS" \
+    is_not_system_partition "$ROOT"
+  check "is not encrypted with BitLocker" "$ROOT is a BitLocker volume (a Windows drive); create a separate partition for PivOS" \
+    is_not_bitlocker "$ROOT"
+fi
+SIZE_GIB=$(( $(lsblk -bdno SIZE "$TARGET") / 1024**3 ))
+check "size at least $MIN_DISK_GIB GiB (has $SIZE_GIB GiB)" "$TARGET is too small" \
   test "$SIZE_GIB" -ge "$MIN_DISK_GIB"
 
 MODEL=$(lsblk -dno MODEL "$DISK" | xargs)   # xargs trims spaces; virtio disks have no model
 
-# partitions that will be created
-BIOSBOOT=$(part "$DISK" 1)
-ESP=$(part "$DISK" 2)
-ROOT=$(part "$DISK" 3)
+# BitLocker/NTFS partitions elsewhere on the disk: usually Windows
+WINDOWS_PARTS=$(lsblk -nlo NAME,FSTYPE "$DISK" | awk '$2 == "ntfs" || $2 == "BitLocker" {print "/dev/" $1}' | xargs)
+HAS_BITLOCKER=0
+if lsblk -nlo FSTYPE "$DISK" | grep -qx BitLocker; then HAS_BITLOCKER=1; fi
+
+if (( ON_PARTITION )); then
+  # the existing EFI system partition of the disk; PivOS adds GRUB to it, nothing is deleted
+  ESP=$(lsblk -nlpo NAME,PARTTYPE "$DISK" | awk -v t="$GUID_ESP" '$2 == t {print $1; exit}')
+  [[ -n $ESP ]] || die "$DISK has no EFI system partition (Windows creates one; to use the whole disk, give $DISK)"
+  check "EFI system partition $ESP is FAT" "$ESP is not a FAT filesystem" \
+    test "$(blkid -s TYPE -o value "$ESP")" = vfat
+  check "EFI system partition is not mounted" "$ESP is mounted, unmount it first" \
+    is_unmounted "$ESP"
+  # look inside: free space for GRUB and whether Windows boots from it
+  ESP_LOOK=/run/pivos-esp
+  mkdir -p "$ESP_LOOK"
+  mount -o ro "$ESP" "$ESP_LOOK" || die "cannot mount $ESP"
+  ESP_FREE_MIB=$(( $(df -B1 --output=avail "$ESP_LOOK" | tail -1) / 1024**2 ))
+  WINDOWS_BOOT=0
+  if [[ -f $ESP_LOOK/EFI/Microsoft/Boot/bootmgfw.efi ]]; then WINDOWS_BOOT=1; fi
+  umount "$ESP_LOOK"
+  check "free space on the ESP at least $MIN_ESP_FREE_MIB MiB (has $ESP_FREE_MIB MiB)" "$ESP has too little free space for GRUB" \
+    test "$ESP_FREE_MIB" -ge "$MIN_ESP_FREE_MIB"
+else
+  # partitions that will be created
+  BIOSBOOT=$(part "$DISK" 1)
+  ESP=$(part "$DISK" 2)
+  ROOT=$(part "$DISK" 3)
+  WINDOWS_BOOT=0
+fi
 
 # ---- existing installation ----
 # a previous PivOS on the disk: ESP (vfat) + btrfs labelled "pivos" with @home and @pkg;
@@ -169,9 +226,9 @@ find_pivos() {
 #       keep-cache = keep the partitions and @pkg only (dev ISO, for testing)
 if find_pivos >/dev/null 2>&1; then
   echo
-  echo "PivOS is already installed on $DISK${EXISTING_HOMES[*]:+ (users: ${EXISTING_HOMES[*]})}."
+  echo "PivOS is already installed on $TARGET${EXISTING_HOMES[*]:+ (users: ${EXISTING_HOMES[*]})}."
   echo "  1) Reinstall: replace the system, keep /home$( (( DEV )) && echo ' and the package cache') (default)"
-  echo "  2) Erase the whole disk and install from scratch"
+  echo "  2) Erase the whole $( (( ON_PARTITION )) && echo partition || echo disk) and install from scratch"
   if (( DEV )); then
     echo "  3) Fresh install, keep only the package cache (dev)"
   fi
@@ -191,22 +248,22 @@ case $MODE in
   wipe)
     KEEP=()
     ERASE_NOTE="will be COMPLETELY ERASED"
-    CONFIRM_NOTE="ALL data on $DISK will be erased." ;;
+    CONFIRM_NOTE="ALL data on $TARGET will be erased." ;;
   reinstall)
     # release ISO: only /home survives; dev ISO: the package cache too
     if (( DEV )); then
       KEEP=(@home @pkg)
       ERASE_NOTE="keeps its partitions, /home and the package cache; the system is REPLACED"
-      CONFIRM_NOTE="The system on $DISK will be erased (/home and the package cache are kept)."
+      CONFIRM_NOTE="The system on $TARGET will be erased (/home and the package cache are kept)."
     else
       KEEP=(@home)
       ERASE_NOTE="keeps its partitions and /home; the system is REPLACED"
-      CONFIRM_NOTE="The system on $DISK will be erased (/home is kept)."
+      CONFIRM_NOTE="The system on $TARGET will be erased (/home is kept)."
     fi ;;
   keep-cache)
     KEEP=(@pkg)
     ERASE_NOTE="will be ERASED, except the package cache @pkg (the partitions are kept)"
-    CONFIRM_NOTE="All data on $DISK except the package cache @pkg will be erased." ;;
+    CONFIRM_NOTE="All data on $TARGET except the package cache @pkg will be erased." ;;
 esac
 
 # ---- other questions: everything is asked before the disk is touched ----
@@ -242,13 +299,21 @@ if yesno "Install the virtualization layer ($(read_list "$PKG_DIR/vm.txt" | xarg
 if yesno "Install the X11 fallback layer ($(read_list "$PKG_DIR/x11.txt" | xargs))?"; then LAYERS+=(x11); fi
 
 # ---- plan + confirmation ----
+if (( ON_PARTITION )); then
+  LAYOUT="  $ROOT ($SIZE_GIB GiB) on $DISK${MODEL:+ ($MODEL)} $ERASE_NOTE
+    $ROOT  btrfs  -> / (subvolumes @, @home, @log, @pkg, @snapshots)
+    $ESP  existing EFI system partition, NOT formatted: GRUB is added to it -> /efi
+  Other partitions on $DISK are not touched$( (( WINDOWS_BOOT )) && printf '\n  Windows found: the boot menu offers it, the hardware clock is kept in local time like Windows does')"
+else
+  LAYOUT="  $DISK ($SIZE_GIB GiB${MODEL:+, $MODEL}) $ERASE_NOTE
+    $BIOSBOOT  BIOS boot   1 MiB    (for future BIOS support)
+    $ESP  ESP FAT32   512 MiB  -> /efi
+    $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)"
+fi
 cat <<EOF
 
 Installation plan:
-  $DISK ($SIZE_GIB GiB${MODEL:+, $MODEL}) $ERASE_NOTE
-    $BIOSBOOT  BIOS boot   1 MiB    (for future BIOS support)
-    $ESP  ESP FAT32   512 MiB  -> /efi
-    $ROOT  btrfs       rest     -> / (subvolumes @, @home, @log, @pkg, @snapshots)
+$LAYOUT
   Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
   CachyOS kernel and packages ($CPU_NOTE), multilib enabled
   Graphical login (greetd + ReGreet), boot animation (Plymouth)
@@ -262,11 +327,42 @@ Current contents of the disk:
 $(lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK")
 
 EOF
-read -rp "$CONFIRM_NOTE To confirm, type exactly '$DISK': " CONFIRM
-[[ $CONFIRM == "$DISK" ]] || die "confirmation does not match, nothing was changed"
+if (( ! ON_PARTITION )) && [[ -n $WINDOWS_PARTS ]]; then
+  echo "WARNING: $DISK holds Windows (NTFS/BitLocker: $WINDOWS_PARTS), it would be ERASED."
+  echo "         To install next to Windows, run the installer again and give a partition."
+  echo
+fi
+if (( ON_PARTITION && HAS_BITLOCKER )); then
+  echo "NOTE: Windows uses BitLocker. Starting it from the PivOS boot menu may ask for the"
+  echo "      BitLocker recovery key once; have it ready (account.microsoft.com/devices/recoverykey)."
+  echo
+fi
+if (( ON_PARTITION )) && [[ -n $(blkid -s TYPE -o value "$ROOT") && $(blkid -s LABEL -o value "$ROOT") != pivos ]]; then
+  echo "NOTE: $ROOT holds a $(blkid -s TYPE -o value "$ROOT") filesystem$(l=$(blkid -s LABEL -o value "$ROOT"); [[ -n $l ]] && echo " labelled '$l'"); everything on it will be erased."
+  echo
+fi
+read -rp "$CONFIRM_NOTE To confirm, type exactly '$TARGET': " CONFIRM
+[[ $CONFIRM == "$TARGET" ]] || die "confirmation does not match, nothing was changed"
 
 # ---- partitions ----
-if [[ $MODE != wipe ]]; then
+# mkfs.btrfs leaves the first 64 KiB of the partition alone (room for boot loaders), so the
+# boot sector of an earlier filesystem stays there; wipefs only removes its magic strings,
+# and GRUB still read such a partition as an empty FAT (a partition Windows formatted for
+# PivOS) and stopped in "grub rescue". Zero the start, then create the btrfs.
+format_root() {
+  wipefs -aq "$ROOT"
+  dd if=/dev/zero of="$ROOT" bs=1M count=1 conv=fsync status=none
+  mkfs.btrfs -f -L pivos "$ROOT"
+}
+if (( ON_PARTITION )); then
+  # the shared ESP is never formatted, it holds the other systems' boot loaders
+  if [[ $MODE == wipe ]]; then
+    echo ">> Formatting $ROOT (the other partitions on $DISK are not touched)"
+    format_root
+  else
+    echo ">> Keeping the btrfs on $ROOT"
+  fi
+elif [[ $MODE != wipe ]]; then
   echo ">> Keeping the partitions and the btrfs on $ROOT"
   echo ">> Formatting the ESP"
   wipefs -aq "$ESP"
@@ -289,7 +385,7 @@ else
 
   echo ">> Formatting"
   mkfs.fat -F32 -n EFI "$ESP"     # the BIOS boot partition stays unformatted, GRUB writes into it
-  mkfs.btrfs -f -L pivos "$ROOT"
+  format_root
 fi
 
 # ---- btrfs subvolumes ----
@@ -375,7 +471,13 @@ sed -i -E 's/,subvolid=[0-9]+//; s/subvolid=[0-9]+,//' /mnt/etc/fstab
 # arch-chroot runs a command inside the new system (/mnt becomes its /)
 echo ">> Time zone: $TIMEZONE"
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
-arch-chroot /mnt hwclock --systohc   # hardware clock in UTC, creates /etc/adjtime
+if (( WINDOWS_BOOT )); then
+  # Windows keeps the hardware clock in local time; with UTC here the clock would be an hour
+  # or two off after every switch between the systems
+  arch-chroot /mnt hwclock --systohc --localtime   # creates /etc/adjtime with LOCAL
+else
+  arch-chroot /mnt hwclock --systohc   # hardware clock in UTC, creates /etc/adjtime
+fi
 
 echo ">> Locales: ${LOCALES[*]}"
 for l in "${LOCALES[@]}"; do
@@ -546,12 +648,23 @@ grep -q '^GRUB_DISTRIBUTOR="PivOS"' /mnt/etc/default/grub || die "failed to set 
 sed -i -E '/^GRUB_CMDLINE_LINUX_DEFAULT=/ s/"$/ splash"/' /mnt/etc/default/grub
 grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=".*\bsplash"' /mnt/etc/default/grub \
   || die "failed to add splash to GRUB_CMDLINE_LINUX_DEFAULT"
-# --removable puts GRUB to the fallback path EFI/BOOT/BOOTX64.EFI, which every UEFI
-# firmware boots even without a boot entry (some firmwares and VMs forget entries)
-arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --removable
-# a regular "PivOS" boot entry in the UEFI firmware (NVRAM)
-arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=PivOS \
-  || echo "WARNING: could not create the UEFI boot entry, the fallback loader will be used"
+# os-prober finds the other systems (Windows Boot Manager on the ESP) for the boot menu
+sed -i -E 's/^#?GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' /mnt/etc/default/grub
+grep -q '^GRUB_DISABLE_OS_PROBER=false' /mnt/etc/default/grub \
+  || echo 'GRUB_DISABLE_OS_PROBER=false' >> /mnt/etc/default/grub
+if (( ON_PARTITION )); then
+  # a shared ESP: the fallback path EFI/BOOT/BOOTX64.EFI belongs to the system that was
+  # there first (Windows), so only a "PivOS" boot entry is added; it becomes the first one
+  arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=PivOS \
+    || die "could not create the UEFI boot entry PivOS (the other systems are untouched)"
+else
+  # --removable puts GRUB to the fallback path EFI/BOOT/BOOTX64.EFI, which every UEFI
+  # firmware boots even without a boot entry (some firmwares and VMs forget entries)
+  arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --removable
+  # a regular "PivOS" boot entry in the UEFI firmware (NVRAM)
+  arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=PivOS \
+    || echo "WARNING: could not create the UEFI boot entry, the fallback loader will be used"
+fi
 # finds the kernel, initramfs and microcode in /boot; adds rootflags=subvol=@ for btrfs
 arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 
@@ -603,4 +716,8 @@ umount -R /mnt
 
 echo
 if [[ -n $LAYER_ERROR ]]; then echo "$LAYER_ERROR"; fi
-echo "PivOS is installed on $DISK. Remove the ISO from the (virtual) drive and reboot: reboot"
+echo "PivOS is installed on $TARGET. Remove the ISO from the (virtual) drive and reboot: reboot"
+if (( WINDOWS_BOOT )); then
+  echo "Windows is in the PivOS boot menu. In Windows turn off Fast Startup (Control Panel >"
+  echo "Power Options > Choose what the power buttons do), otherwise its drives stay locked."
+fi
