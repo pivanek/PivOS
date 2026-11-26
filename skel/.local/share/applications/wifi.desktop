@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WiFi
+Comment=Connect to a wireless network (nmtui; iwctl in the live ISO)
+# the installed system has NetworkManager (nmtui), the live ISO has iwd from archiso (iwctl)
+Exec=foot -e sh -c "if command -v nmtui-connect >/dev/null; then exec nmtui-connect; else exec sudo iwctl; fi"
+Icon=network-wireless
+Categories=Settings;HardwareSettings;

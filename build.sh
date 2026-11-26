@@ -101,7 +101,7 @@ mkdir -p "$AIR/home/live"
 cp -a "$SRC/skel/." "$AIR/home/live/"
 # live ISO only (not in skel): open a terminal with a hint how to start the installer
 cat >> "$AIR/home/live/.config/labwc/autostart" <<'EOF'
-foot -e sh -c 'echo "Welcome to PivOS live. To install PivOS, run: sudo pivos-install"; echo; exec bash' >/dev/null 2>&1 &
+foot -e sh -c 'echo "Welcome to PivOS live. To install PivOS, run: sudo pivos-install"; echo; echo "The installer needs internet. WiFi: sudo iwctl station wlan0 connect \"Network name\""; echo "(device name: iwctl device list, networks: sudo iwctl station wlan0 get-networks)"; echo; exec bash' >/dev/null 2>&1 &
 EOF
 if (( DEV )); then
   # shared clipboard with the host; the system daemon spice-vdagentd is started by udev

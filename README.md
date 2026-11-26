@@ -102,9 +102,23 @@ Boot the ISO in the VM. A terminal opens with the hint to run the installer:
 sudo pivos-install
 ```
 
+The installer downloads packages, so it needs internet. A cable works on its own; for WiFi
+connect first. The live ISO uses iwd (the WiFi entry in the launcher opens `iwctl` too):
+
+```
+iwctl device list                                    # name of the WiFi device, usually wlan0
+sudo iwctl station wlan0 scan
+sudo iwctl station wlan0 get-networks                # networks in range
+sudo iwctl station wlan0 connect "Network name"      # asks for the password
+ping -c 3 archlinux.org                              # check the connection
+```
+
+In the installed system NetworkManager takes over: the WiFi entry in the launcher (fuzzel)
+opens `nmtui-connect`, or run `nmtui` in a terminal.
+
+It asks for the disk, hostname, user name and password and whether to add the optional
 development, gaming, virtualization and X11 layers, shows a plan and asks for confirmation
 before anything is changed. Then remove the ISO and reboot.
-
 
 **Next to Windows:** give a partition instead of a disk (e.g. `nvme0n1p5`). Only that
 partition is formatted; GRUB is added to the existing EFI system partition and its boot
