@@ -233,6 +233,14 @@ read -rsp "Password again: " NEW_PASS2; echo
 [[ $NEW_PASS == "$NEW_PASS2" ]] || die "the passwords do not match"
 unset NEW_PASS2
 
+# optional layers: package lists installed on top of the base system
+echo
+LAYERS=()
+if yesno "Install the development layer ($(read_list "$PKG_DIR/dev.txt" | xargs))?"; then LAYERS+=(dev); fi
+if yesno "Install the gaming layer ($(read_list "$PKG_DIR/gaming.txt" | xargs))?"; then LAYERS+=(gaming); fi
+if yesno "Install the virtualization layer ($(read_list "$PKG_DIR/vm.txt" | xargs))?"; then LAYERS+=(vm); fi
+if yesno "Install the X11 fallback layer ($(read_list "$PKG_DIR/x11.txt" | xargs))?"; then LAYERS+=(x11); fi
+
 # ---- plan + confirmation ----
 cat <<EOF
 
@@ -244,6 +252,7 @@ Installation plan:
   Hostname $HOST, time zone $TIMEZONE, language ${LOCALES[0]}, keyboard $KEYMAP
   CachyOS kernel and packages ($CPU_NOTE), multilib enabled
   Graphical login (greetd + ReGreet), boot animation (Plymouth)
+  Optional layers: ${LAYERS[*]:-none}
   User $NEW_USER (administrator via sudo), root account locked$(
   if [[ $MODE == reinstall && " ${EXISTING_HOMES[*]} " == *" $NEW_USER "* ]]; then
     printf '\n  Existing /home/%s is reused (its settings are kept, skel is not copied)' "$NEW_USER"
@@ -491,6 +500,37 @@ arch-chroot /mnt grub-install --target=x86_64-efi --efi-directory=/efi --bootloa
 # finds the kernel, initramfs and microcode in /boot; adds rootflags=subvol=@ for btrfs
 arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 
+# ---- optional layers ----
+# after the drivers: chwd has already installed the 32-bit Vulkan driver Steam needs,
+# otherwise pacman would pick one itself; after GRUB: a mirror failure here (they are
+# frequent) leaves a system that boots, and the layer can be installed later
+LAYER_ERROR=
+if (( ${#LAYERS[@]} > 0 )); then
+  echo ">> Optional layers: ${LAYERS[*]}"
+  mapfile -t LAYER_PKGS < <(for l in "${LAYERS[@]}"; do read_list "$PKG_DIR/$l.txt"; done)
+  if arch-chroot /mnt pacman -S --noconfirm --needed "${LAYER_PKGS[@]}"; then
+    if [[ " ${LAYERS[*]} " == *" dev "* ]]; then
+      # started by its socket on first use, so Docker takes no RAM until then;
+      # the docker group equals root, but this user is an administrator anyway
+      arch-chroot /mnt systemctl enable docker.socket
+      arch-chroot /mnt usermod -aG docker "$NEW_USER"
+    fi
+    if [[ " ${LAYERS[*]} " == *" gaming "* ]]; then
+      # members may raise the priority of a running game
+      arch-chroot /mnt usermod -aG gamemode "$NEW_USER"
+    fi
+    if [[ " ${LAYERS[*]} " == *" vm "* ]]; then
+      # started by its socket on first use, so libvirt takes no RAM until virt-manager runs;
+      # the libvirt group may manage system VMs without a password prompt
+      arch-chroot /mnt systemctl enable libvirtd.socket
+      arch-chroot /mnt usermod -aG libvirt "$NEW_USER"
+    fi
+  else
+    LAYER_ERROR="WARNING: the optional layers were not installed. The system works without them; after the reboot run: sudo pacman -S ${LAYER_PKGS[*]}"
+    echo "$LAYER_ERROR"
+  fi
+fi
+
 # ---- package cache ----
 # a release install does not need the downloaded packages (about 1 GB); a dev install
 # keeps them in @pkg so the next test install does not download them again
@@ -507,4 +547,5 @@ stop_mnt_processes
 umount -R /mnt
 
 echo
+if [[ -n $LAYER_ERROR ]]; then echo "$LAYER_ERROR"; fi
 echo "PivOS is installed on $DISK. Remove the ISO from the (virtual) drive and reboot: reboot"

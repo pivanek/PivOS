@@ -1,6 +1,7 @@
-# Development layer (languages preferably via mise/rustup, not pacman)
+# Development layer: asked for by the installer (languages preferably via mise/rustup, not pacman)
 base-devel
 neovim
 docker
 distrobox
-code
+vscodium
+claude-code

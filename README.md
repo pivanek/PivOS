@@ -102,8 +102,9 @@ Boot the ISO in the VM. A terminal opens with the hint to run the installer:
 sudo pivos-install
 ```
 
-It asks for the disk, hostname, user name and password, shows a plan and asks for
-confirmation before anything is changed. Then remove the ISO and reboot.
+development, gaming, virtualization and X11 layers, shows a plan and asks for confirmation
+before anything is changed. Then remove the ISO and reboot.
+
 
 If the disk already holds PivOS, the installer offers a reinstall: the system is
 replaced and `/home` is kept. A dev ISO also keeps the package cache and offers a
@@ -127,6 +128,7 @@ tests/pivos-test refuse      # the installer stops on bad input, the disk stays 
 tests/pivos-test install     # fresh install, boot, graphical login, system checks
 tests/pivos-test check       # only the checks of install, on its disk (no download)
 tests/pivos-test reinstall   # reinstall of that disk: /home and the cache are kept
+tests/pivos-test layers      # reinstall of that disk with all optional layers
 tests/pivos-test all         # all of the above
 tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
 ```

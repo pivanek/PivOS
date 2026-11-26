@@ -19,7 +19,8 @@ Test suites:
   pivos-test check              only the checks of "install", on its disk (no download)
   pivos-test reinstall          reinstall of the disk from "install": /home and cache are kept
   pivos-test keep-cache         dev option 3 on the disk from "install": only the cache is kept
-  pivos-test all                static, live, refuse, install, reinstall
+  pivos-test layers             reinstall of that disk with all optional layers
+  pivos-test all                static, live, refuse, install, reinstall, layers
 
 Manual control of one VM (it keeps running between the commands):
   pivos-test vm start [--iso] [--blank]    boot the test disk, or the ISO with --iso
@@ -66,6 +67,7 @@ DISK_SIZE = "20G"
 HOSTNAME = "pivos-test"
 USER = "tester"
 PASSWORD = "pivos-test-pw"  # throwaway, only ever used inside the test VM
+NO_LAYERS = ("n", "n", "n", "n")  # answers to the installer's questions about the dev, gaming, vm and x11 layers
 
 BOOT_TIMEOUT = 300
 INSTALL_TIMEOUT = 2400  # pacstrap downloads over a gigabyte
@@ -579,7 +581,7 @@ def suite_refuse(results, args):
         wait_until("pgrep -u live -x labwc", LOGIN_TIMEOUT)
         code, out = guest("runuser -u live -- pivos-install </dev/null")
         results.record(code != 0 and "run as root" in out, "refuses a non-root user", out)
-        good = [HOSTNAME, USER, PASSWORD, PASSWORD]
+        good = [HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS]
         expect_refusal(results, "a missing disk", ["vdz"], r"does not exist")
         expect_refusal(results, "the CD drive", ["sr0"], r"is not a whole disk")
         expect_refusal(results, "a too small disk", ["vdb"], r"is too small")
@@ -637,10 +639,11 @@ def suite_install(results, args):
     new_boot_disk()
     # a retry finds the PivOS layout the first attempt created, so the installer asks what to
     # do with it; "3" (dev: keep only the cache) leaves the wiped disk as the first attempt made it
-    install(results, args, "install", ["vda", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"], iso,
-            retry_answers=["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"])
+    install(results, args, "install", ["vda", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"], iso,
+            retry_answers=["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"])
     boot("installed")
     try:
+        check_none(results, "no optional layers unless asked for", "pacman -Qq steam docker code 2>/dev/null || true")
         check_installed(results, "installed")
         shutdown_guest()
     finally:
@@ -691,7 +694,7 @@ def suite_reinstall(results, args):
     cached = leave_marker()
     results.info(f"{cached} packages in the cache before the reinstall")
     # the user name and hostname keep their defaults; empty = option 1
-    install(results, args, "reinstall", ["vda", "", HOSTNAME, "", PASSWORD, PASSWORD, "/dev/vda"], iso)
+    install(results, args, "reinstall", ["vda", "", HOSTNAME, "", PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"], iso)
     boot("reinstalled")
     try:
         check(results, "the file in /home is kept", f"cat /home/{USER}/pivos-test-marker", r"^kept$")
@@ -706,13 +709,55 @@ def suite_reinstall(results, args):
         vm_stop()
 
 
+def list_packages(name):
+    lines = (SRC / "packages" / f"{name}.txt").read_text().splitlines()
+    return [l.strip() for l in lines if l.strip() and not l.lstrip().startswith("#")]
+
+
+def suite_layers(results, args):
+    results.section("reinstall with all optional layers")
+    need_installed_disk()
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    leave_marker()
+    install(results, args, "layers", ["vda", "", HOSTNAME, "", PASSWORD, PASSWORD, "y", "y", "y", "y", "/dev/vda"], iso)
+    boot("layers-installed")
+    user = f"runuser -u {USER} --"
+    try:
+        check(results, "the file in /home is kept", f"cat /home/{USER}/pivos-test-marker", r"^kept$")
+        for layer in ("dev", "gaming", "vm", "x11"):
+            check(results, f"{layer} layer is installed", f"pacman -Q {' '.join(list_packages(layer))}")
+        check(results, "user is in docker and gamemode", f"id -nG {USER}", r"\bdocker\b.*\bgamemode\b|\bgamemode\b.*\bdocker\b")
+        check(results, "user is in libvirt", f"id -nG {USER}", r"\blibvirt\b")
+        check(results, "libvirt starts on demand: socket enabled", "systemctl is-enabled libvirtd.socket", r"^enabled$")
+        check(results, "Openbox session is offered on the login screen", "ls /usr/share/xsessions/openbox.desktop")
+        check(results, "Docker starts on demand: socket enabled", "systemctl is-enabled docker.socket", r"^enabled$")
+        code, out = guest("systemctl is-active docker.service")
+        results.record(out.strip() == "inactive", "Docker takes no RAM until used", out)
+        check_installed(results, "layers")
+        # tools really start, not only that the packages are there
+        check(results, "compiler works", f"cd /tmp && echo 'int main(){{return 0;}}' > t.c && {user} gcc t.c -o t-out && ./t-out")
+        check(results, "neovim starts", f"{user} nvim --version", r"^NVIM ")
+        check(results, "VSCodium starts", f"{user} codium --version", r"^\d+\.\d+")
+        check(results, "Claude Code starts", f"{user} claude --version", r"^\d+\.\d+")
+        check(results, "distrobox starts", f"{user} distrobox --version", r"distrobox")
+        check(results, "Docker runs a container as the user", f"{user} docker run --rm hello-world", r"Hello from Docker")
+        check(results, "gamemode daemon starts", "gamemoded -v", r"[Gg]ame[Mm]ode")
+        check(results, "MangoHud starts", "mangohud --version", r"\d+\.\d+")
+        check(results, "steam is installed", "command -v steam")
+        check(results, "32-bit Vulkan driver is present", "ls /usr/lib32/libvulkan_*.so", r"libvulkan_")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
 def suite_keep_cache(results, args):
     results.section("fresh install keeping the cache (option 3)")
     need_installed_disk()
     iso = find_iso()
     warn_if_iso_stale(iso, results)
     leave_marker()
-    install(results, args, "keep-cache", ["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, "/dev/vda"], iso)
+    install(results, args, "keep-cache", ["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"], iso)
     boot("keep-cache-installed")
     try:
         check(results, "the home is new", f"test ! -e /home/{USER}/pivos-test-marker")
@@ -750,8 +795,9 @@ def cmd_vm(args):
 
 
 SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
-          "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache}
-ALL = ["static", "live", "refuse", "install", "reinstall"]
+          "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
+          "layers": suite_layers}
+ALL = ["static", "live", "refuse", "install", "reinstall", "layers"]
 
 
 def main():

@@ -1,4 +1,4 @@
-# X11 fallback (Openbox session, selected on the login screen)
+# X11 fallback layer: asked for by the installer (Openbox session, selected on the login screen)
 xorg-server
 xorg-xinit
 openbox

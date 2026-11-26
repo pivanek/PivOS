@@ -1,4 +1,4 @@
-# Virtualization (QEMU/KVM + virt-manager); the installer enables libvirtd
+# Virtualization layer: asked for by the installer, which enables libvirtd (QEMU/KVM + virt-manager)
 qemu-desktop
 libvirt
 virt-manager
