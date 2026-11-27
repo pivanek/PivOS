@@ -181,6 +181,18 @@ Czech, ignoring diacritics ("rozliseni" finds Displays); each page lists its key
   (`pivos-settings displays apply`); the monitor is found by make/model/serial, so a
   different port still works. A refused layout is explained (which display, VRR/scale/
   rotation or bandwidth).
+- **Keyboard:** up to four layouts (searchable list) and the key to switch them, Caps Lock
+  as Ctrl or Escape, Compose key, NumLock, key repeat; applied at once (labwc reconfigure).
+  Written to `~/.config/labwc/environment.d/50-pivos-keyboard.env` and the `<keyboard>`
+  part of `rc.xml`; your own `environment` file is never rewritten.
+- **Language:** display language and formats (date, numbers, currency) separately, with a
+  preview; more languages are installed with sudo in a terminal. Used after logging in
+  again (`environment.d/50-pivos-locale.env` and `~/.config/locale.conf`).
+- **Network:** devices and their connections, WiFi (on/off, networks, password, hidden
+  networks, forget), VPN (import WireGuard `.conf` or OpenVPN `.ovpn`, on/off) and nmtui
+  for the rest. WiFi passwords go to NetworkManager over D-Bus, never on a command line.
+- **Sound:** output and input device, connector, volume and mute, volume per application,
+  sound card profiles (HDMI or analog). Follows changes made elsewhere.
 - **Diagnostics:** one report from the kernel (DRM connectors, EDID), the compositor,
   Xwayland, the saved layout, labwc autostart and the kernel log, with likely problems at
   the top; copy or save it. "Live event log" shows kernel messages, DRM hotplug events and

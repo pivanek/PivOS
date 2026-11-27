@@ -4,9 +4,13 @@ waybar
 fuzzel
 foot
 swaybg
-# PivOS Settings (pivos-settings): GTK 4 GUI, wlr-randr sets the displays
+# PivOS Settings (pivos-settings): GTK 4 GUI, wlr-randr sets the displays,
+# pactl (libpulse) the sound, the OpenVPN plugin lets NetworkManager import .ovpn files
+# (the plugin only, without the GTK editor of networkmanager-openvpn)
 gtk4
 wlr-randr
+libpulse
+networkmanager-vpn-plugin-openvpn
 xorg-xwayland
 pipewire
 pipewire-pulse
