@@ -167,7 +167,9 @@ PivOS is an independent hobby project. It is not affiliated with Arch Linux or C
 ## PivOS Settings
 
 One settings application; each part is a page in `settings/src/pages/` (a new page is a
-module with a `PAGE` constant plus one line in `pages/mod.rs`).
+module with a `PAGE` constant plus one line in `pages/mod.rs`). The search above the
+sidebar (or just start typing, Ctrl+F) finds pages by the settings on them, in English and
+Czech, ignoring diacritics ("rozliseni" finds Displays); each page lists its keywords.
 
 - **About:** device model, motherboard and firmware, boot mode, OS, kernel, labwc,
   CPU (cores, frequency, x86-64 level for the optimized CachyOS repos), memory and swap,
