@@ -169,6 +169,9 @@ PivOS is an independent hobby project. It is not affiliated with Arch Linux or C
 One settings application; each part is a page in `settings/src/pages/` (a new page is a
 module with a `PAGE` constant plus one line in `pages/mod.rs`).
 
+- **About:** device model, motherboard and firmware, boot mode, OS, kernel, labwc,
+  CPU (cores, frequency, x86-64 level for the optimized CachyOS repos), memory and swap,
+  GPUs with driver version, displays, disks, network, battery. Copy as text.
 - **Displays:** arrange displays by dragging (snaps to edges), resolution, refresh rate,
   rotation, scale, adaptive sync and the primary display for X11 games (Xwayland, which
   labwc does not set). Apply asks for confirmation and reverts after 15 seconds. Kept
@@ -181,7 +184,7 @@ module with a `PAGE` constant plus one line in `pages/mod.rs`).
   the top; copy or save it. "Live event log" shows kernel messages, DRM hotplug events and
   compositor output changes while you reproduce a problem.
 
-Command line: `pivos-settings displays list`, `pivos-settings displays apply`,
+Command line: `pivos-settings about`, `pivos-settings displays list`, `pivos-settings displays apply`,
 `pivos-settings diag`, `pivos-settings --page diagnostics`. The GUI uses GTK's software
 renderer (about 25 MB, against 75 to 130 MB with Vulkan/GL) so it also works when the GPU
 driver is the problem; override with `GSK_RENDERER`.

@@ -510,6 +510,8 @@ def check_settings(results, user, label):
           f"{env} pivos-settings displays list", r"^\S+ +\d+x\d+@")
     check(results, f"{label}: pivos-settings diagnostics report", f"{env} pivos-settings diag",
           r"== Findings ==")
+    check(results, f"{label}: pivos-settings about", f"{env} pivos-settings about",
+          r"(?m)^Cores / threads +\d+ / \d+")
     code, out = guest(f"{env} setsid pivos-settings >/tmp/pivos-settings.log 2>&1 & sleep 4; "
                       f"pgrep -u {user} -x pivos-settings && cat /tmp/pivos-settings.log")
     results.record(code == 0, f"{label}: pivos-settings window stays open", out)
