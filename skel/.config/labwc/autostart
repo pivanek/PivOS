@@ -1,3 +1,5 @@
 # Run by labwc at startup. A background colour instead of a wallpaper for now.
 swaybg -c '#14161B' >/dev/null 2>&1 &
+# saved display layout from PivOS Settings (does nothing until one is saved)
+pivos-settings displays apply >/dev/null 2>&1 &
 waybar >/dev/null 2>&1 &

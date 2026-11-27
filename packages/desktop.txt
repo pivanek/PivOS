@@ -4,6 +4,9 @@ waybar
 fuzzel
 foot
 swaybg
+# PivOS Settings (pivos-settings): GTK 4 GUI, wlr-randr sets the displays
+gtk4
+wlr-randr
 xorg-xwayland
 pipewire
 pipewire-pulse

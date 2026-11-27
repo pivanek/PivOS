@@ -30,6 +30,7 @@ classic floating-window Wayland desktop.**
 | Filesystem | btrfs with subvolumes:`@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
 | Bootloader | GRUB (UEFI; BIOS planned)                                                 |
 | Installer  | interactive shell script now, Calamares later                             |
+| Settings   | PivOS Settings (`pivos-settings`, Rust + GTK 4): displays, diagnostics     |
 
 The separate `@home` subvolume is what makes a quick reinstall possible: the system
 subvolume `@` is recreated while your files and settings stay untouched. The package
@@ -65,6 +66,8 @@ bin/
   pivos-clipboard-bridge  dev builds: clipboard between Wayland and X11 (VM host clipboard)
 installer/
   pivos-install  the installer, run from the live ISO
+settings/      PivOS Settings (Rust + GTK 4), built by build.sh
+  src/pages/     one module per settings page, registered in pages/mod.rs
 skel/          desktop configuration (labwc) for the live user and new users
 plymouth/pivos/  boot and shutdown animation (Plymouth theme)
 tools/
@@ -87,8 +90,9 @@ packages/      package lists, one package per line (# starts a comment)
 
 ## Building and testing
 
-You need an Arch-based host with `archiso`, and a UEFI virtual machine for testing
-(QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough).
+You need an Arch-based host with `archiso` and Rust (`sudo pacman -S rustup && rustup
+default stable`; build.sh compiles PivOS Settings as the user who ran sudo), and a UEFI
+virtual machine for testing (QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough).
 
 ```
 sudo ./build.sh            # final ISO in out/ (xz compression, smaller, slower)
@@ -159,3 +163,25 @@ Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
 ## Disclaimer
 
 PivOS is an independent hobby project. It is not affiliated with Arch Linux or CachyOS.
+
+## PivOS Settings
+
+One settings application; each part is a page in `settings/src/pages/` (a new page is a
+module with a `PAGE` constant plus one line in `pages/mod.rs`).
+
+- **Displays:** arrange displays by dragging (snaps to edges), resolution, refresh rate,
+  rotation, scale, adaptive sync and the primary display for X11 games (Xwayland, which
+  labwc does not set). Apply asks for confirmation and reverts after 15 seconds. Kept
+  settings go to `~/.config/pivos/displays.json` and labwc's autostart applies them at login
+  (`pivos-settings displays apply`); the monitor is found by make/model/serial, so a
+  different port still works. A refused layout is explained (which display, VRR/scale/
+  rotation or bandwidth).
+- **Diagnostics:** one report from the kernel (DRM connectors, EDID), the compositor,
+  Xwayland, the saved layout, labwc autostart and the kernel log, with likely problems at
+  the top; copy or save it. "Live event log" shows kernel messages, DRM hotplug events and
+  compositor output changes while you reproduce a problem.
+
+Command line: `pivos-settings displays list`, `pivos-settings displays apply`,
+`pivos-settings diag`, `pivos-settings --page diagnostics`. The GUI uses GTK's software
+renderer (about 25 MB, against 75 to 130 MB with Vulkan/GL) so it also works when the GPU
+driver is the problem; override with `GSK_RENDERER`.

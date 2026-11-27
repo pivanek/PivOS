@@ -31,6 +31,14 @@ AIR=$BUILD/airootfs                      # = root of the live system
 # 0) check package lists; prints bad packages and stops the build
 "$SRC/tools/check_packages.sh" || die "build stopped, fix the package lists"
 
+# 0b) PivOS Settings (Rust), built as the user who ran sudo, with their toolchain
+SETTINGS_BIN=$SRC/settings/target/release/pivos-settings
+[[ -n ${SUDO_USER:-} && $SUDO_USER != root ]] \
+  || die "run build.sh with sudo from your user account (pivos-settings is built with your Rust toolchain)"
+echo ">> Building pivos-settings"
+sudo -u "$SUDO_USER" -H cargo build --release --locked --manifest-path "$SRC/settings/Cargo.toml" \
+  || die "building pivos-settings failed (Rust: sudo pacman -S rustup && rustup default stable)"
+
 # 1) clean copy of releng
 rm -rf "$BUILD" "$WORK"
 cp -a "$RELENG" "$BUILD"
@@ -115,6 +123,9 @@ fi
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
 cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
 cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$SRC/plymouth" "$AIR/usr/share/pivos/"
+# PivOS Settings: in the live system and in bin/ for the installer
+install -m755 "$SETTINGS_BIN" "$AIR/usr/local/bin/pivos-settings"
+install -m755 "$SETTINGS_BIN" "$AIR/usr/share/pivos/bin/pivos-settings"
 # marker for the installer: dev features (keep the package cache, VM guest tools)
 if (( DEV )); then
   echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"
@@ -129,7 +140,9 @@ sed -i '/^file_permissions=(/a\
   ["/etc/gshadow"]="0:0:400"\
   ["/etc/sudoers.d/live"]="0:0:440"\
   ["/home/live/"]="1000:1000:u=rwX,go=rX"\
-  ["/usr/local/bin/pivos-install"]="0:0:755"' "$BUILD/profiledef.sh"
+  ["/usr/local/bin/pivos-install"]="0:0:755"\
+  ["/usr/local/bin/pivos-settings"]="0:0:755"\
+  ["/usr/share/pivos/bin/pivos-settings"]="0:0:755"' "$BUILD/profiledef.sh"
 
 # 7) build
 # only the previous ISO of the same kind: a release build keeps the dev ISO (tests) and back

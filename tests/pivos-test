@@ -443,7 +443,18 @@ def sync_tree(results):
       rm -rf /run/pivos-tree /run/pivos-tree.tgz""")
     if code != 0:
         raise TestError(f"syncing the working tree failed:\n{out}")
-    results.info("installer, packages and skel taken from the working tree")
+    # pivos-settings is a build product: build it here and replace the one from the ISO
+    build = subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
+                            str(SRC / "settings/Cargo.toml")], capture_output=True, text=True)
+    if build.returncode != 0:
+        raise TestError(f"building pivos-settings failed:\n{build.stderr[-3000:]}")
+    guest_write("/usr/share/pivos/bin/pivos-settings",
+                (SRC / "settings/target/release/pivos-settings").read_bytes())
+    code, out = guest("chmod 755 /usr/share/pivos/bin/pivos-settings && "
+                      "install -m755 /usr/share/pivos/bin/pivos-settings /usr/local/bin/pivos-settings")
+    if code != 0:
+        raise TestError(f"installing pivos-settings failed:\n{out}")
+    results.info("installer, packages, skel and pivos-settings taken from the working tree")
 
 
 def run_installer(answers, log_name, timeout):
@@ -485,9 +496,25 @@ def check_session(results, user, label):
     # without such a font waybar still runs, but its icons are empty boxes (f028 = volume)
     check(results, f"{label}: a font has the waybar icons", "fc-list ':charset=f028' family", r"\S")
     check_none(results, f"{label}: no failed units", "systemctl --failed --no-legend --plain")
+    check_settings(results, user, label)
     time.sleep(20)  # let startup settle before measuring RAM
     results.info(f"{label}: RAM used {guest('''free -m | awk '/^Mem:/ {print $3}' ''')[1].strip()} MB "
                  f"(of {VM_RAM_MIB} MiB VM)")
+
+
+def check_settings(results, user, label):
+    """pivos-settings inside the user's labwc session: CLI, diagnostics, and the GUI starts."""
+    env = (f"runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {user}) "
+           "WAYLAND_DISPLAY=wayland-0 DISPLAY=:0")
+    check(results, f"{label}: pivos-settings lists the displays",
+          f"{env} pivos-settings displays list", r"^\S+ +\d+x\d+@")
+    check(results, f"{label}: pivos-settings diagnostics report", f"{env} pivos-settings diag",
+          r"== Findings ==")
+    code, out = guest(f"{env} setsid pivos-settings >/tmp/pivos-settings.log 2>&1 & sleep 4; "
+                      f"pgrep -u {user} -x pivos-settings && cat /tmp/pivos-settings.log")
+    results.record(code == 0, f"{label}: pivos-settings window stays open", out)
+    screenshot(f"{label}-settings")
+    guest(f"pkill -u {user} -x pivos-settings; true")
 
 
 def graphical_login(results, label):
@@ -574,6 +601,12 @@ def suite_static(results):
         results.info("shellcheck is not installed, skipped")
     run = subprocess.run(["tools/check_packages.sh"], cwd=SRC, capture_output=True, text=True)
     results.record(run.returncode == 0, "package lists", run.stdout + run.stderr)
+    if shutil.which("cargo"):
+        run = subprocess.run(["cargo", "test", "--locked", "--manifest-path", "settings/Cargo.toml"],
+                             cwd=SRC, capture_output=True, text=True)
+        results.record(run.returncode == 0, "pivos-settings unit tests", run.stdout + run.stderr)
+    else:
+        results.info("cargo is not installed, pivos-settings tests skipped")
 
 
 def suite_live(results, args):

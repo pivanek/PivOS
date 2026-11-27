@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PivOS Settings
+Comment=Displays and display diagnostics
+Exec=pivos-settings
+Icon=preferences-system
+Categories=Settings;
+Keywords=display;monitor;screen;resolution;refresh;rotation;diagnostics;

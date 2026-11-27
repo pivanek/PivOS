@@ -501,6 +501,8 @@ done
 echo ">> Creating user $NEW_USER"
 # useradd -m copies /etc/skel into the new home, so our dotfiles must be there first
 cp -a "$SKEL_DIR/." /mnt/etc/skel/
+# PivOS Settings (built by build.sh); skel's labwc autostart applies the saved display layout
+install -Dm755 /usr/share/pivos/bin/pivos-settings /mnt/usr/local/bin/pivos-settings
 if (( DEV )); then
   # shared clipboard with the host (packages from vm-guest.txt); not added to a kept home
   install -Dm755 /usr/share/pivos/bin/pivos-clipboard-bridge /mnt/usr/local/bin/pivos-clipboard-bridge
