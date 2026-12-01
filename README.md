@@ -30,7 +30,7 @@ classic floating-window Wayland desktop.**
 | Filesystem | btrfs with subvolumes:`@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
 | Bootloader | GRUB (UEFI; BIOS planned)                                                 |
 | Installer  | interactive shell script now, Calamares later                             |
-| Settings   | PivOS Settings (`pivos-settings`, Rust + GTK 4): displays, diagnostics     |
+| Settings   | PivOS Settings ([own repository](https://github.com/pivanek/pivos-settings), Rust + GTK 4) |
 
 The separate `@home` subvolume is what makes a quick reinstall possible: the system
 subvolume `@` is recreated while your files and settings stay untouched. The package
@@ -66,8 +66,6 @@ bin/
   pivos-clipboard-bridge  dev builds: clipboard between Wayland and X11 (VM host clipboard)
 installer/
   pivos-install  the installer, run from the live ISO
-settings/      PivOS Settings (Rust + GTK 4), built by build.sh
-  src/pages/     one module per settings page, registered in pages/mod.rs
 skel/          desktop configuration (labwc) for the live user and new users
 plymouth/pivos/  boot and shutdown animation (Plymouth theme)
 tools/
@@ -77,6 +75,7 @@ tests/
 packages/      package lists, one package per line (# starts a comment)
   base.txt       always installed: kernel, firmware, networking, browser, file manager
   desktop.txt    always installed: labwc desktop, PipeWire, fonts
+  pivos.txt      always installed: PivOS's own packages from the [pivos] repository
   x11.txt        X11 fallback session (Openbox)
   login.txt      graphical login screen
   dev.txt        optional: development tools
@@ -90,9 +89,10 @@ packages/      package lists, one package per line (# starts a comment)
 
 ## Building and testing
 
-You need an Arch-based host with `archiso` and Rust (`sudo pacman -S rustup && rustup
-default stable`; build.sh compiles PivOS Settings as the user who ran sudo), and a UEFI
-virtual machine for testing (QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough).
+You need an Arch-based host with `archiso`, and a UEFI virtual machine for testing
+(QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough). Until the `[pivos]` repository
+is published, also a local build of it: clone pivos-settings next to PivOS and run its
+`tools/build-repo.sh` (needs Rust: `sudo pacman -S rustup && rustup default stable`).
 
 ```
 sudo ./build.sh            # final ISO in out/ (xz compression, smaller, slower)
@@ -166,53 +166,20 @@ PivOS is an independent hobby project. It is not affiliated with Arch Linux or C
 
 ## PivOS Settings
 
-One settings application; each part is a page in `settings/src/pages/` (a new page is a
-module with a `PAGE` constant plus one line in `pages/mod.rs`). The search above the
-sidebar (or just start typing, Ctrl+F) finds pages by the settings on them, in English and
-Czech, ignoring diacritics ("rozliseni" finds Displays); each page lists its keywords.
+The settings application has its own repository,
+[pivanek/pivos-settings](https://github.com/pivanek/pivos-settings): displays, appearance
+(themes for the whole desktop), keyboard, language, network, sound, system information and
+diagnostics. PivOS installs it as the package `pivos-settings` (`packages/pivos.txt`) from
+PivOS's own pacman repository `[pivos]`, so it updates with `pacman -Syu`:
 
-- **About:** device model, motherboard and firmware, boot mode, OS, kernel, labwc,
-  CPU (cores, frequency, x86-64 level for the optimized CachyOS repos), memory and swap,
-  GPUs with driver version, displays, disks, network, battery. Copy as text.
-- **Appearance:** one palette (PivOS Dark, PivOS Light or your own: eight colours,
-  with a contrast check) recolours the whole PivOS desktop: labwc windows and menus,
-  waybar, fuzzel, foot, the background colour and the settings app. Other GTK and
-  libadwaita apps and browsers follow light/dark and the nearest named accent
-  (`color-scheme`, `accent-color`, `gtk-application-prefer-dark-theme`). Generated files
-  are in `~/.config/pivos/theme/` and `~/.local/share/themes/PivOS/`; your own `foot.ini`
-  and `fuzzel.ini` only get one `include=` line, and a waybar `style.css` you wrote is
-  left alone. A palette can colour the active window's title bar (background, accent or
-  its own colour). Palettes are JSON files in `~/.config/pivos/palettes/`; Export/Import
-  share them (`pivos-settings theme list|apply NAME|export NAME FILE|import FILE`).
-- **Displays:** arrange displays by dragging (snaps to edges), resolution, refresh rate,
-  rotation, scale, adaptive sync and the primary display for X11 games (Xwayland, which
-  labwc does not set). Apply asks for confirmation and reverts after 15 seconds. Kept
-  settings go to `~/.config/pivos/displays.json` and labwc's autostart applies them at login
-  (`pivos-settings displays apply`); the monitor is found by make/model/serial, so a
-  different port still works. A refused layout is explained (which display, VRR/scale/
-  rotation or bandwidth).
-- **Keyboard:** up to four layouts (searchable list) and the key to switch them, Caps Lock
-  as Ctrl or Escape, Compose key, NumLock, key repeat; applied at once (labwc reconfigure).
-  Written to `~/.config/labwc/environment.d/50-pivos-keyboard.env` and the `<keyboard>`
-  part of `rc.xml`; your own `environment` file is never rewritten.
-- **Language:** display language and formats (date, numbers, currency) separately, with a
-  preview; more languages are installed with sudo in a terminal. Used after logging in
-  again (`environment.d/50-pivos-locale.env` and `~/.config/locale.conf`).
-- **Network:** devices and their connections, WiFi (on/off, networks, password, hidden
-  networks, forget), VPN (import WireGuard `.conf` or OpenVPN `.ovpn`, on/off) and nmtui
-  for the rest. WiFi passwords go to NetworkManager over D-Bus, never on a command line.
-- **Sound:** output and input device, connector, volume and mute, volume per application,
-  sound card profiles (HDMI or analog). Follows changes made elsewhere.
-- **Diagnostics:** one report from the kernel (DRM connectors, EDID), the compositor,
-  Xwayland, the saved layout, labwc autostart and the kernel log, with likely problems at
-  the top; copy or save it. "Live event log" shows kernel messages, DRM hotplug events and
-  compositor output changes while you reproduce a problem.
+```
+[pivos]
+SigLevel = Optional TrustAll
+Server = https://github.com/pivanek/pivos-settings/releases/download/repo
+```
 
-To try PivOS Settings on another Arch/labwc system without building an ISO:
-`tools/install-settings.sh` builds it and installs it for your user (`~/.local/bin` and a
-launcher entry); `tools/install-settings.sh --uninstall` removes it.
-
-Command line: `pivos-settings about`, `pivos-settings displays list`, `pivos-settings displays apply`,
-`pivos-settings diag`, `pivos-settings --page diagnostics`. The GUI uses GTK's software
-renderer (about 25 MB, against 75 to 130 MB with Vulkan/GL) so it also works when the GPU
-driver is the problem; override with `GSK_RENDERER`.
+`build.sh` adds `[pivos]` to the live system. Clone pivos-settings next to PivOS and run
+its `tools/build-repo.sh` to build the ISO and the tests with your local version: build.sh
+then takes `../pivos-settings/out/repo` (or `$PIVOS_REPO`) and copies it into the ISO, so
+installing needs no published repository. The installed system keeps `[pivos]` only when
+the published repository is reachable. Packages are not signed yet.

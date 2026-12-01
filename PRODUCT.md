@@ -55,7 +55,7 @@ diagnostics that make the system manageable without a terminal.
 
 - Settings app pages today: About, Displays, Keyboard, Language, Network (WiFi, wired,
   VPN), Sound, Diagnostics, plus search (English and Czech keywords, diacritics ignored).
-  Pages are pluggable (`settings/src/pages/`).
+  Pages are pluggable (`src/pages/` in the pivos-settings repository).
 - Interface text in English; code comments and script messages in English.
 - Low RAM outranks storage; no always-running helper processes unless they earn it.
 - Settings write their own files (labwc `environment.d`, `~/.config/pivos/`) and never
