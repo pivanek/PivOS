@@ -574,7 +574,7 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings about", f"{env} pivos-settings about",
           r"(?m)^Cores / threads +\d+ / \d+")
     # every page opens without a crash (screenshots in shots/ for a look)
-    for page in ("about", "displays", "keyboard", "language", "network", "sound", "diagnostics"):
+    for page in ("about", "displays", "keyboard", "language", "network", "sound", "apps", "diagnostics"):
         code, out = guest(f"{env} setsid pivos-settings --page {page} >/tmp/pivos-settings.log 2>&1 & "
                           f"sleep 4; pgrep -u {user} -x pivos-settings && cat /tmp/pivos-settings.log")
         results.record(code == 0, f"{label}: pivos-settings page {page} stays open", out)
@@ -583,7 +583,22 @@ def check_settings(results, user, label):
     # labwc read environment.d at login (put there before it, see check_installed):
     # the Keyboard and Language pages write their settings there
     if user != "live":  # the live ISO's skel comes from the ISO, not the working tree
+        default_apps_checks(results, user, label, env)
         theme_checks(results, user, label, env)
+
+
+def default_apps_checks(results, user, label, env):
+    """Default Apps: the skel's terminal list, a browser saved for all its types."""
+    check(results, f"{label}: default terminal is foot (xdg-terminals.list)",
+          f"{env} pivos-settings defaults list", r"(?m)^terminal +foot\.desktop ")
+    check(results, f"{label}: Super+Enter starts the default terminal",
+          f"grep -c 'command=\"xdg-terminal-exec\"' /home/{user}/.config/labwc/rc.xml; command -v xdg-terminal-exec",
+          r"^1\n/usr/bin/xdg-terminal-exec")
+    check(results, f"{label}: default browser is saved for links and HTML",
+          f"{env} pivos-settings defaults set browser firefox.desktop && "
+          # GIO also lists it under [Added Associations]; count only the defaults
+          f"sed -n '/^\\[Default Applications\\]/,/^\\[A/p' /home/{user}/.config/mimeapps.list "
+          "| grep -c '=firefox.desktop'", r"^4\s*$")
     test_env = f"/home/{user}/.config/labwc/environment.d/50-pivos-test.env"
     if guest(f"test -f {test_env}")[0] == 0:  # only the installed system sets it up
         check(results, f"{label}: labwc passes environment.d to its programs",
@@ -860,6 +875,16 @@ def suite_ram(results, args):
         guest("sync; echo 3 > /proc/sys/vm/drop_caches")
         time.sleep(5)
         ram_sample(results, report, "desktop, caches dropped")
+        # dev builds add spice-vdagent and the clipboard bridge (installer, DEV); both are X11
+        # clients, so they also keep Xwayland running. Without them the desktop is what a
+        # release install runs: labwc starts Xwayland only when an X11 program connects
+        # ([p]: the pattern must not match the shell running this command)
+        guest("pkill -f '[p]ivos-clipboard-bridge'; pkill -x clipnotify; pkill -x wl-paste; "
+              "pkill -x spice-vdagent; true")
+        stopped = wait_until("! pgrep -x Xwayland", 30)
+        results.record(stopped, "ram: Xwayland stops when no X11 program is left",
+                       guest("pgrep -a Xwayland; ss -xpn | grep -i x11")[1])
+        ram_sample(results, report, "desktop without the dev VM tools (release)")
         (WORK / "ram.txt").write_text("\n".join(report))
         results.info(f"breakdown in {WORK / 'ram.txt'}")
         shutdown_guest()
