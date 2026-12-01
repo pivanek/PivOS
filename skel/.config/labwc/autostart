@@ -1,5 +1,9 @@
-# Run by labwc at startup. A background colour instead of a wallpaper for now.
-swaybg -c '#14161B' >/dev/null 2>&1 &
+# Run by labwc at startup.
+# theme from PivOS Settings (Appearance); on the first login it writes the default one,
+# so it runs before swaybg and waybar, which read its files
+pivos-settings theme ensure >/dev/null 2>&1
+# a background colour from the theme instead of a wallpaper for now
+swaybg -c "$(cat ~/.config/pivos/theme/background 2>/dev/null || echo '#0D1117')" >/dev/null 2>&1 &
 # saved display layout from PivOS Settings (does nothing until one is saved)
 pivos-settings displays apply >/dev/null 2>&1 &
 waybar >/dev/null 2>&1 &

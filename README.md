@@ -174,6 +174,16 @@ Czech, ignoring diacritics ("rozliseni" finds Displays); each page lists its key
 - **About:** device model, motherboard and firmware, boot mode, OS, kernel, labwc,
   CPU (cores, frequency, x86-64 level for the optimized CachyOS repos), memory and swap,
   GPUs with driver version, displays, disks, network, battery. Copy as text.
+- **Appearance:** one palette (PivOS Dark, PivOS Light or your own: eight colours,
+  with a contrast check) recolours the whole PivOS desktop: labwc windows and menus,
+  waybar, fuzzel, foot, the background colour and the settings app. Other GTK and
+  libadwaita apps and browsers follow light/dark and the nearest named accent
+  (`color-scheme`, `accent-color`, `gtk-application-prefer-dark-theme`). Generated files
+  are in `~/.config/pivos/theme/` and `~/.local/share/themes/PivOS/`; your own `foot.ini`
+  and `fuzzel.ini` only get one `include=` line, and a waybar `style.css` you wrote is
+  left alone. A palette can colour the active window's title bar (background, accent or
+  its own colour). Palettes are JSON files in `~/.config/pivos/palettes/`; Export/Import
+  share them (`pivos-settings theme list|apply NAME|export NAME FILE|import FILE`).
 - **Displays:** arrange displays by dragging (snaps to edges), resolution, refresh rate,
   rotation, scale, adaptive sync and the primary display for X11 games (Xwayland, which
   labwc does not set). Apply asks for confirmation and reverts after 15 seconds. Kept
@@ -197,6 +207,10 @@ Czech, ignoring diacritics ("rozliseni" finds Displays); each page lists its key
   Xwayland, the saved layout, labwc autostart and the kernel log, with likely problems at
   the top; copy or save it. "Live event log" shows kernel messages, DRM hotplug events and
   compositor output changes while you reproduce a problem.
+
+To try PivOS Settings on another Arch/labwc system without building an ISO:
+`tools/install-settings.sh` builds it and installs it for your user (`~/.local/bin` and a
+launcher entry); `tools/install-settings.sh --uninstall` removes it.
 
 Command line: `pivos-settings about`, `pivos-settings displays list`, `pivos-settings displays apply`,
 `pivos-settings diag`, `pivos-settings --page diagnostics`. The GUI uses GTK's software

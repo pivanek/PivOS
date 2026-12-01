@@ -10,6 +10,8 @@ swaybg
 gtk4
 wlr-randr
 libpulse
+# light/dark and accent for other apps (org.gnome.desktop.interface, read by the portal)
+gsettings-desktop-schemas
 networkmanager-vpn-plugin-openvpn
 xorg-xwayland
 pipewire

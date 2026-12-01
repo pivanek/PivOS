@@ -503,6 +503,7 @@ echo ">> Creating user $NEW_USER"
 cp -a "$SKEL_DIR/." /mnt/etc/skel/
 # PivOS Settings (built by build.sh); skel's labwc autostart applies the saved display layout
 install -Dm755 /usr/share/pivos/bin/pivos-settings /mnt/usr/local/bin/pivos-settings
+install -Dm644 /usr/share/pivos/org.pivos.Settings.svg /mnt/usr/share/icons/hicolor/scalable/apps/org.pivos.Settings.svg
 if (( DEV )); then
   # shared clipboard with the host (packages from vm-guest.txt); not added to a kept home
   install -Dm755 /usr/share/pivos/bin/pivos-clipboard-bridge /mnt/usr/local/bin/pivos-clipboard-bridge

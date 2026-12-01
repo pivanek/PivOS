@@ -21,6 +21,8 @@ Test suites:
   pivos-test keep-cache         dev option 3 on the disk from "install": only the cache is kept
   pivos-test layers             reinstall of that disk with all optional layers
   pivos-test dualboot           install to a partition next to a fake Windows on its own disk
+  pivos-test ram                RAM of the disk from "install": login screen, idle desktop,
+                                caches dropped; breakdown in out/test/ram.txt
   pivos-test all                static, live, refuse, install, reinstall, layers, dualboot
 
 Manual control of one VM (it keeps running between the commands):
@@ -349,6 +351,10 @@ def vm_start(iso=None, extra_disk=None, disk=DISK):
         "-drive", f"if=pflash,format=raw,file={vars_of(disk)}",
         "-device", display_device(), *display_args(),
         "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+        # fixed address: a new device in the free slots would move the disk and break the
+        # firmware boot entries; the guest hands pages it frees back to the host, so QEMU's RSS follows
+        # what the guest uses instead of keeping every page it ever touched
+        "-device", "virtio-balloon-pci,free-page-reporting=on,addr=0x10",
         "-device", "virtio-serial-pci",
         "-chardev", f"socket,id=qga0,path={RUN}/qga.sock,server=on,wait=off",
         "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
@@ -450,6 +456,8 @@ def sync_tree(results):
         raise TestError(f"building pivos-settings failed:\n{build.stderr[-3000:]}")
     guest_write("/usr/share/pivos/bin/pivos-settings",
                 (SRC / "settings/target/release/pivos-settings").read_bytes())
+    guest_write("/usr/share/pivos/org.pivos.Settings.svg",
+                (SRC / "settings/data/org.pivos.Settings.svg").read_bytes())
     code, out = guest("chmod 755 /usr/share/pivos/bin/pivos-settings && "
                       "install -m755 /usr/share/pivos/bin/pivos-settings /usr/local/bin/pivos-settings")
     if code != 0:
@@ -502,6 +510,42 @@ def check_session(results, user, label):
                  f"(of {VM_RAM_MIB} MiB VM)")
 
 
+def theme_checks(results, user, label, env):
+    """Appearance: theme ensure at the first login, a light palette applied and reverted."""
+    home = f"/home/{user}"
+    check(results, f"{label}: first login set up the theme (theme ensure)",
+          f"cat {home}/.config/pivos/theme/background; grep -c '<name>PivOS</name>' {home}/.config/labwc/rc.xml",
+          r"(?s)^#0D1117\s+1\s*$")
+    session = (f"{env} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {user})/bus "
+               f"LABWC_PID=$(pgrep -u {user} -x labwc)")
+    check(results, f"{label}: theme apply PivOS Light", f"{session} pivos-settings theme apply 'PivOS Light'",
+          r"applied PivOS Light")
+    check(results, f"{label}: light theme reaches labwc, foot, fuzzel, waybar, GTK",
+          f"grep -h 'window.active.title.bg.color' {home}/.local/share/themes/PivOS/labwc/themerc; "
+          f"grep -h '^include=' {home}/.config/foot/foot.ini {home}/.config/fuzzel/fuzzel.ini; "
+          f"grep -h 'bar_bg' {home}/.config/pivos/theme/waybar.css | head -1; "
+          f"grep -h 'prefer-dark' {home}/.config/gtk-4.0/settings.ini; "
+          f"runuser -u {user} -- env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {user})/bus "
+          "gsettings get org.gnome.desktop.interface color-scheme",
+          r"(?s)#FFFFFF.*include=.*foot\.ini.*include=.*fuzzel\.ini.*#FFFFFF.*=false.*prefer-light")
+    time.sleep(2)
+    screenshot(f"{label}-theme-light")
+    # an imported palette with the active title bar in its accent colour, seen on a foot window
+    palette = ('{"name":"Test Orange","dark":true,"ground":"#101418","surface":"#182028","text":"#E8ECEF",'
+               '"accent":"#D9480F","success":"#40C057","warning":"#FAB005","danger":"#FA5252",'
+               '"values":"#BE4BDB","titlebar":"accent"}')
+    guest_write(f"{home}/orange.json", palette.encode())
+    guest(f"chown {user}: {home}/orange.json")
+    check(results, f"{label}: theme import + apply with an accent title bar",
+          f"{session} pivos-settings theme import {home}/orange.json && "
+          f"{session} pivos-settings theme apply 'Test Orange' && "
+          f"grep -h 'window.active.title.bg.color' {home}/.local/share/themes/PivOS/labwc/themerc",
+          r"(?s)imported Test Orange.*applied Test Orange.*#D9480F")
+    guest(f"{session} setsid foot >/dev/null 2>&1 & sleep 3")
+    screenshot(f"{label}-theme-orange-window")
+    guest(f"pkill -u {user} -x foot; {session} pivos-settings theme apply 'PivOS Dark'")
+
+
 def check_settings(results, user, label):
     """pivos-settings inside the user's labwc session: CLI, diagnostics, and the GUI starts."""
     env = (f"runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {user}) "
@@ -521,6 +565,8 @@ def check_settings(results, user, label):
         guest(f"pkill -u {user} -x pivos-settings; sleep 1; true")
     # labwc read environment.d at login (put there before it, see check_installed):
     # the Keyboard and Language pages write their settings there
+    if user != "live":  # the live ISO's skel comes from the ISO, not the working tree
+        theme_checks(results, user, label, env)
     test_env = f"/home/{user}/.config/labwc/environment.d/50-pivos-test.env"
     if guest(f"test -f {test_env}")[0] == 0:  # only the installed system sets it up
         check(results, f"{label}: labwc passes environment.d to its programs",
@@ -750,6 +796,57 @@ def suite_check(results, args):
         vm_stop()
 
 
+RAM_REPORT = (SRC / "tests/pivos-ram-report").read_text()  # also runs on real hardware
+
+RAM_SETTLE = 90  # seconds after login before measuring: autostart, first-login theme setup
+
+
+def host_rss_mb():
+    """What the QEMU process takes on the host: every guest page touched since boot, plus QEMU."""
+    pid = vm_pid()
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) // 1024
+    return -1
+
+
+def ram_sample(results, report, title):
+    code, out = guest(RAM_REPORT)
+    used = re.search(r"used \(total - available\) +(\d+)", out)
+    in_ram = re.search(r"in RAM \(total - free\) +(\d+)", out)
+    results.info(f"{title}: guest used {used.group(1) if used else '?'} MB, "
+                 f"used + cache {in_ram.group(1) if in_ram else '?'} MB, QEMU on the host {host_rss_mb()} MB")
+    report.append(f"===== {title} =====\nQEMU process on the host (VmRSS): {host_rss_mb()} MB\n{out}")
+
+
+def suite_ram(results, args):
+    """Memory of the installed system: greeter, idle desktop, and the same with caches dropped.
+    Nothing else runs in the session, unlike the end of check_session (settings pages, themes)."""
+    results.section("RAM of the installed system")
+    need_installed_disk()
+    report = [f"VM: {VM_RAM_MIB} MiB, {VM_CPUS} CPUs, {time.strftime('%Y-%m-%d %H:%M')}\n"]
+    boot("ram")
+    try:
+        if not wait_until("pgrep -x regreet", LOGIN_TIMEOUT):
+            raise TestError("the login screen did not start")
+        time.sleep(RAM_SETTLE)
+        ram_sample(results, report, "login screen")
+        if not graphical_login(results, "ram"):
+            raise TestError("login failed")
+        time.sleep(30)
+        ram_sample(results, report, "desktop, 30 s after login")
+        time.sleep(RAM_SETTLE - 30)
+        ram_sample(results, report, f"desktop, {RAM_SETTLE} s after login")
+        guest("sync; echo 3 > /proc/sys/vm/drop_caches")
+        time.sleep(5)
+        ram_sample(results, report, "desktop, caches dropped")
+        (WORK / "ram.txt").write_text("\n".join(report))
+        results.info(f"breakdown in {WORK / 'ram.txt'}")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
 def need_installed_disk():
     # an empty qcow2 has well under 1 MiB, an installed system gigabytes
     if not DISK.exists() or DISK.stat().st_size < 1024**2:
@@ -972,7 +1069,7 @@ def cmd_vm(args):
 
 SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
           "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
-          "layers": suite_layers, "dualboot": suite_dualboot}
+          "layers": suite_layers, "dualboot": suite_dualboot, "ram": suite_ram}
 ALL = ["static", "live", "refuse", "install", "reinstall", "layers", "dualboot"]
 
 
@@ -1012,8 +1109,13 @@ def main():
                 suite_static(results)
             else:
                 SUITES[name](results, args)
-        except (TestError, OSError, ValueError, subprocess.CalledProcessError) as err:
+        except TestError as err:
             results.record(False, f"{name}: stopped", str(err))
+            break
+        except (OSError, ValueError, subprocess.CalledProcessError) as err:
+            # an unexpected error: say where it came from
+            import traceback
+            results.record(False, f"{name}: stopped", f"{err}\n{traceback.format_exc(limit=-4)}")
             break
     results.line(f"\n{results.passed} passed, {results.failed} failed. Details: {WORK}")
     results.save()

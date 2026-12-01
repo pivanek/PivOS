@@ -126,6 +126,8 @@ cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$SRC/plymouth" "$AIR/usr/share/piv
 # PivOS Settings: in the live system and in bin/ for the installer
 install -m755 "$SETTINGS_BIN" "$AIR/usr/local/bin/pivos-settings"
 install -m755 "$SETTINGS_BIN" "$AIR/usr/share/pivos/bin/pivos-settings"
+install -Dm644 "$SRC/settings/data/org.pivos.Settings.svg" "$AIR/usr/share/icons/hicolor/scalable/apps/org.pivos.Settings.svg"
+install -Dm644 "$SRC/settings/data/org.pivos.Settings.svg" "$AIR/usr/share/pivos/org.pivos.Settings.svg"
 # marker for the installer: dev features (keep the package cache, VM guest tools)
 if (( DEV )); then
   echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"
