@@ -4,14 +4,9 @@ waybar
 fuzzel
 foot
 swaybg
-# PivOS Settings (pivos-settings): GTK 4 GUI, wlr-randr sets the displays,
-# pactl (libpulse) the sound, the OpenVPN plugin lets NetworkManager import .ovpn files
-# (the plugin only, without the GTK editor of networkmanager-openvpn)
-gtk4
-wlr-randr
-libpulse
-# light/dark and accent for other apps (org.gnome.desktop.interface, read by the portal)
-gsettings-desktop-schemas
+# PivOS Settings comes from packages/pivos.txt; its package pulls in gtk4, wlr-randr,
+# libpulse and gsettings-desktop-schemas. The OpenVPN plugin (import .ovpn files) is
+# optional for the package, PivOS installs it (only the plugin, not the GTK editor)
 networkmanager-vpn-plugin-openvpn
 xorg-xwayland
 pipewire

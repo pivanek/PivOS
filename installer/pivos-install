@@ -425,7 +425,7 @@ mkdir -p /mnt/efi
 mount "$ESP" /mnt/efi
 
 # ---- packages ----
-LISTS=("$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "$PKG_DIR/login.txt" "$PKG_DIR/plymouth.txt") 
+LISTS=("$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "$PKG_DIR/pivos.txt" "$PKG_DIR/login.txt" "$PKG_DIR/plymouth.txt")
 if (( DEV )); then LISTS+=("$PKG_DIR/vm-guest.txt"); fi
 mapfile -t PKGS < <(read_list "${LISTS[@]}")
 (( ${#PKGS[@]} > 0 )) || die "no packages found in $PKG_DIR"
@@ -455,6 +455,15 @@ pacstrap -K -C "$PACMAN_CONF" /mnt "${PKGS[@]}"
 stop_mnt_processes   # gpg-agent/dirmngr started by the keyring setup
 # the pacman package installs a default pacman.conf without the CachyOS repos
 cp "$PACMAN_CONF" /mnt/etc/pacman.conf
+# [pivos]: the copy of the repository in the ISO does not exist in the new system; keep the
+# published one for updates, or drop [pivos] while it is not published (an unreachable
+# repository would make every pacman -Syu fail)
+sed -i '\|^Server = file:///usr/share/pivos/repo|d' /mnt/etc/pacman.conf
+PIVOS_SERVER=$(sed -n '/^\[pivos\]/,/^\[/ s/^Server = //p' /mnt/etc/pacman.conf | head -1)
+if [[ -n $PIVOS_SERVER ]] && ! curl -sfIL --max-time 15 "$PIVOS_SERVER/pivos.db" >/dev/null; then
+  echo ">> [pivos] is not reachable ($PIVOS_SERVER): left out of pacman.conf, PivOS packages will not update"
+  sed -i '/^\[pivos\]/,/^\s*$/d' /mnt/etc/pacman.conf
+fi
 # pacstrap does not apply package replacements (CachyOS replaces e.g. zlib with
 # zlib-ng-compat); do it now so the first update after install asks nothing
 arch-chroot /mnt pacman -Syu --noconfirm
@@ -501,9 +510,7 @@ done
 echo ">> Creating user $NEW_USER"
 # useradd -m copies /etc/skel into the new home, so our dotfiles must be there first
 cp -a "$SKEL_DIR/." /mnt/etc/skel/
-# PivOS Settings (built by build.sh); skel's labwc autostart applies the saved display layout
-install -Dm755 /usr/share/pivos/bin/pivos-settings /mnt/usr/local/bin/pivos-settings
-install -Dm644 /usr/share/pivos/org.pivos.Settings.svg /mnt/usr/share/icons/hicolor/scalable/apps/org.pivos.Settings.svg
+# PivOS Settings is a package (packages/pivos.txt); skel's labwc autostart runs it at login
 if (( DEV )); then
   # shared clipboard with the host (packages from vm-guest.txt); not added to a kept home
   install -Dm755 /usr/share/pivos/bin/pivos-clipboard-bridge /mnt/usr/local/bin/pivos-clipboard-bridge

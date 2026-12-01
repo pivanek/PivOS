@@ -13,7 +13,13 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 REPOS=(cachyos core extra multilib)
-if (( $# > 0 )); then LISTS=("$@"); else LISTS=("$SRC"/packages/*.txt); fi
+# pivos.txt lists PivOS's own packages from the [pivos] repository, not checked here
+if (( $# > 0 )); then
+  LISTS=("$@")
+else
+  LISTS=()
+  for f in "$SRC"/packages/*.txt; do [[ $(basename "$f") == pivos.txt ]] || LISTS+=("$f"); done
+fi
 
 # names of all packages in REPOS -> associative array for fast lookup
 names=$(pacman -Slq "${REPOS[@]}") \

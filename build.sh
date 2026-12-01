@@ -31,13 +31,23 @@ AIR=$BUILD/airootfs                      # = root of the live system
 # 0) check package lists; prints bad packages and stops the build
 "$SRC/tools/check_packages.sh" || die "build stopped, fix the package lists"
 
-# 0b) PivOS Settings (Rust), built as the user who ran sudo, with their toolchain
-SETTINGS_BIN=$SRC/settings/target/release/pivos-settings
-[[ -n ${SUDO_USER:-} && $SUDO_USER != root ]] \
-  || die "run build.sh with sudo from your user account (pivos-settings is built with your Rust toolchain)"
-echo ">> Building pivos-settings"
-sudo -u "$SUDO_USER" -H cargo build --release --locked --manifest-path "$SRC/settings/Cargo.toml" \
-  || die "building pivos-settings failed (Rust: sudo pacman -S rustup && rustup default stable)"
+# 0b) PivOS's own packages ([pivos] repository, see packages/pivos.txt): a local build of
+# the pivos-settings repository wins (offline, unreleased changes), else the published one
+PIVOS_URL=https://github.com/pivanek/pivos-settings/releases/download/repo
+LOCAL_REPO=${PIVOS_REPO:-$SRC/../pivos-settings/out/repo}
+if [[ -f $LOCAL_REPO/pivos.db ]]; then
+  LOCAL_REPO=$(realpath "$LOCAL_REPO")
+  echo ">> [pivos]: local packages from $LOCAL_REPO"
+else
+  LOCAL_REPO=
+  echo ">> [pivos]: packages from $PIVOS_URL (no local build; make one: ../pivos-settings/tools/build-repo.sh)"
+fi
+# [pivos] block for a pacman.conf; $1 = a Server line tried first (or empty)
+pivos_block() {
+  printf '\n[pivos]\n# PivOS packages (pivos-settings). Not signed yet.\nSigLevel = Optional TrustAll\n'
+  [[ -z $1 ]] || printf '%s\n' "$1"
+  printf 'Server = %s\n' "$PIVOS_URL"
+}
 
 # 1) clean copy of releng
 rm -rf "$BUILD" "$WORK"
@@ -70,7 +80,7 @@ if (( DEV )); then
 fi
 
 # 3) packages: releng + our lists, without ModemManager (PivOS doesn't handle modems)
-LIVE_LISTS=("$SRC/packages/desktop.txt" "$SRC/packages/live.txt")
+LIVE_LISTS=("$SRC/packages/desktop.txt" "$SRC/packages/pivos.txt" "$SRC/packages/live.txt")
 if (( DEV )); then LIVE_LISTS+=("$SRC/packages/vm-guest.txt"); fi
 { cat "$RELENG/packages.x86_64"; read_list "${LIVE_LISTS[@]}"; } \
   | grep -vx modemmanager | sort -u > "$BUILD/packages.x86_64"
@@ -81,6 +91,17 @@ sed -i '/^\[core\]/i [cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' "$
 grep -q '^\[cachyos\]' "$BUILD/pacman.conf" || die "failed to add [cachyos] to pacman.conf"
 # the profile pacman.conf is only used for building; the live system gets the same one
 cp "$BUILD/pacman.conf" "$AIR/etc/pacman.conf"
+# [pivos]: the build reads the local repository directly, the live system its copy in the
+# ISO (the installer's pacstrap uses it, so installing needs no published [pivos])
+if [[ -n $LOCAL_REPO ]]; then
+  mkdir -p "$AIR/usr/share/pivos/repo"
+  cp "$LOCAL_REPO"/pivos.db "$LOCAL_REPO"/pivos.files "$LOCAL_REPO"/*.pkg.tar.zst "$AIR/usr/share/pivos/repo/"
+  pivos_block "Server = file://$LOCAL_REPO" >> "$BUILD/pacman.conf"
+  pivos_block "Server = file:///usr/share/pivos/repo" >> "$AIR/etc/pacman.conf"
+else
+  pivos_block "" >> "$BUILD/pacman.conf"
+  pivos_block "" >> "$AIR/etc/pacman.conf"
+fi
 # releng also enables ModemManager; without the package these links would point nowhere
 rm -f "$AIR/etc/systemd/system/multi-user.target.wants/ModemManager.service" \
       "$AIR/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service"
@@ -123,11 +144,6 @@ fi
 mkdir -p "$AIR/usr/local/bin" "$AIR/usr/share/pivos"
 cp "$SRC/installer/pivos-install" "$AIR/usr/local/bin/pivos-install"
 cp -a "$SRC/packages" "$SRC/skel" "$SRC/bin" "$SRC/plymouth" "$AIR/usr/share/pivos/"
-# PivOS Settings: in the live system and in bin/ for the installer
-install -m755 "$SETTINGS_BIN" "$AIR/usr/local/bin/pivos-settings"
-install -m755 "$SETTINGS_BIN" "$AIR/usr/share/pivos/bin/pivos-settings"
-install -Dm644 "$SRC/settings/data/org.pivos.Settings.svg" "$AIR/usr/share/icons/hicolor/scalable/apps/org.pivos.Settings.svg"
-install -Dm644 "$SRC/settings/data/org.pivos.Settings.svg" "$AIR/usr/share/pivos/org.pivos.Settings.svg"
 # marker for the installer: dev features (keep the package cache, VM guest tools)
 if (( DEV )); then
   echo "PivOS dev build" > "$AIR/usr/share/pivos/dev"
@@ -142,9 +158,7 @@ sed -i '/^file_permissions=(/a\
   ["/etc/gshadow"]="0:0:400"\
   ["/etc/sudoers.d/live"]="0:0:440"\
   ["/home/live/"]="1000:1000:u=rwX,go=rX"\
-  ["/usr/local/bin/pivos-install"]="0:0:755"\
-  ["/usr/local/bin/pivos-settings"]="0:0:755"\
-  ["/usr/share/pivos/bin/pivos-settings"]="0:0:755"' "$BUILD/profiledef.sh"
+  ["/usr/local/bin/pivos-install"]="0:0:755"' "$BUILD/profiledef.sh"
 
 # 7) build
 # only the previous ISO of the same kind: a release build keeps the dev ISO (tests) and back

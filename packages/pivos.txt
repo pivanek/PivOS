@@ -1,0 +1,4 @@
+# PivOS's own packages, from the [pivos] repository (not in Arch or CachyOS):
+# https://github.com/pivanek/pivos-settings/releases/download/repo
+# build.sh takes a local build of that repository when there is one (../pivos-settings/out/repo)
+pivos-settings
