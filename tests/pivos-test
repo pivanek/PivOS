@@ -53,6 +53,8 @@ import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent  # PivOS repo
+# the pivos-settings repository, its packages make the [pivos] repository
+PIVOS_SETTINGS = Path(os.environ.get("PIVOS_SETTINGS_SRC", SRC.parent / "pivos-settings")).resolve()
 WORK = SRC / "out/test"
 SHOTS = WORK / "shots"
 LOGS = WORK / "logs"
@@ -268,7 +270,7 @@ def find_iso():
 
 def warn_if_iso_stale(iso, results):
     """Files baked into the ISO that the hot sync cannot replace."""
-    baked = ["build.sh", "packages/desktop.txt", "packages/live.txt", "packages/vm-guest.txt"]
+    baked = ["build.sh", "packages/desktop.txt", "packages/pivos.txt", "packages/live.txt", "packages/vm-guest.txt"]
     newer = [f for f in baked if (SRC / f).stat().st_mtime > iso.stat().st_mtime]
     if newer:
         results.info(f"ISO {iso.name} is older than {', '.join(newer)}: "
@@ -449,20 +451,35 @@ def sync_tree(results):
       rm -rf /run/pivos-tree /run/pivos-tree.tgz""")
     if code != 0:
         raise TestError(f"syncing the working tree failed:\n{out}")
-    # pivos-settings is a build product: build it here and replace the one from the ISO
-    build = subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
-                            str(SRC / "settings/Cargo.toml")], capture_output=True, text=True)
+    sync_pivos_repo(results)
+    results.info("installer, packages, skel and the [pivos] packages taken from the working trees")
+
+
+def sync_pivos_repo(results):
+    """Builds the [pivos] packages from the pivos-settings checkout and makes the live system
+    install them from a local copy (also on ISOs built before [pivos] existed)."""
+    if not (PIVOS_SETTINGS / "tools/build-repo.sh").exists():
+        raise TestError(f"no pivos-settings checkout at {PIVOS_SETTINGS} "
+                        "(clone it next to PivOS, or set PIVOS_SETTINGS_SRC)")
+    build = subprocess.run([str(PIVOS_SETTINGS / "tools/build-repo.sh")], capture_output=True, text=True)
     if build.returncode != 0:
-        raise TestError(f"building pivos-settings failed:\n{build.stderr[-3000:]}")
-    guest_write("/usr/share/pivos/bin/pivos-settings",
-                (SRC / "settings/target/release/pivos-settings").read_bytes())
-    guest_write("/usr/share/pivos/org.pivos.Settings.svg",
-                (SRC / "settings/data/org.pivos.Settings.svg").read_bytes())
-    code, out = guest("chmod 755 /usr/share/pivos/bin/pivos-settings && "
-                      "install -m755 /usr/share/pivos/bin/pivos-settings /usr/local/bin/pivos-settings")
+        raise TestError(f"building the [pivos] packages failed:\n{(build.stdout + build.stderr)[-3000:]}")
+    repo = PIVOS_SETTINGS / "out/repo"
+    guest("rm -rf /usr/share/pivos/repo && mkdir -p /usr/share/pivos/repo")
+    for f in sorted(repo.iterdir()):
+        if f.name in ("pivos.db", "pivos.files") or f.name.endswith(".pkg.tar.zst"):
+            guest_write(f"/usr/share/pivos/repo/{f.name}", f.read_bytes())
+    # the live pacman.conf: [pivos] with the local copy first (replaces an older block)
+    code, out = guest("""set -e
+      sed -i '/^\\[pivos\\]/,/^\\s*$/d' /etc/pacman.conf
+      printf '\\n[pivos]\\nSigLevel = Optional TrustAll\\nServer = file:///usr/share/pivos/repo\\n%s\\n' \\
+        'Server = https://github.com/pivanek/pivos-settings/releases/download/repo' >> /etc/pacman.conf
+      pacman -Sy --noconfirm >/dev/null
+      # the live session itself runs the new build (older ISOs had it in /usr/local/bin)
+      rm -f /usr/local/bin/pivos-settings
+      pacman -U --noconfirm --needed /usr/share/pivos/repo/pivos-settings-*.pkg.tar.zst >/dev/null""")
     if code != 0:
-        raise TestError(f"installing pivos-settings failed:\n{out}")
-    results.info("installer, packages, skel and pivos-settings taken from the working tree")
+        raise TestError(f"installing the [pivos] packages in the live system failed:\n{out}")
 
 
 def run_installer(answers, log_name, timeout):
@@ -625,6 +642,9 @@ def check_installed(results, label):
     check(results, "pacman has the CachyOS repos", "pacman-conf --repo-list", r"^cachyos$")
     check(results, "multilib is enabled", "pacman-conf --repo-list", r"^multilib$")
     check(results, "pacman databases sync", "pacman -Sy --noconfirm >/dev/null && pacman -Q linux-cachyos")
+    check(results, "pivos-settings is installed as a package", "pacman -Q pivos-settings", r"^pivos-settings \d")
+    check_none(results, "pacman.conf has no link to the ISO's [pivos] copy",
+               "grep -n 'file:///usr/share/pivos/repo' /etc/pacman.conf || true")
     check(results, "chwd installed the qemu profile", "chwd --list-installed", r"qemu")
     check(results, "services get 10 s to stop", "systemctl show -p DefaultTimeoutStopUSec --value", r"^10s$")
     # a service ignoring SIGTERM is really killed after the timeout (--collect: no failed unit left)
@@ -662,12 +682,12 @@ def suite_static(results):
         results.info("shellcheck is not installed, skipped")
     run = subprocess.run(["tools/check_packages.sh"], cwd=SRC, capture_output=True, text=True)
     results.record(run.returncode == 0, "package lists", run.stdout + run.stderr)
-    if shutil.which("cargo"):
-        run = subprocess.run(["cargo", "test", "--locked", "--manifest-path", "settings/Cargo.toml"],
-                             cwd=SRC, capture_output=True, text=True)
+    if shutil.which("cargo") and (PIVOS_SETTINGS / "Cargo.toml").exists():
+        run = subprocess.run(["cargo", "test", "--locked", "--manifest-path", str(PIVOS_SETTINGS / "Cargo.toml")],
+                             capture_output=True, text=True)
         results.record(run.returncode == 0, "pivos-settings unit tests", run.stdout + run.stderr)
     else:
-        results.info("cargo is not installed, pivos-settings tests skipped")
+        results.info(f"cargo or the pivos-settings checkout ({PIVOS_SETTINGS}) is missing, its tests skipped")
 
 
 def suite_live(results, args):
