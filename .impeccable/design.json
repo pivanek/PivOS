@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-27T00:00:00Z",
+  "title": "Design System: PivOS Settings",
+  "extensions": {
+    "colorMeta": {
+      "graphite-ground":   { "role": "neutral",   "displayName": "Graphite Ground",   "canonical": "#0D1117", "tonalRamp": ["#05070A", "#0D1117", "#151A22", "#1B212B", "#262C36", "#30363D", "#8B949E", "#E6EDF3"] },
+      "graphite-panel":    { "role": "neutral",   "displayName": "Graphite Panel",    "canonical": "#151A22", "tonalRamp": ["#05070A", "#0D1117", "#151A22", "#1B212B", "#262C36", "#30363D", "#8B949E", "#E6EDF3"] },
+      "graphite-elevated": { "role": "neutral",   "displayName": "Graphite Elevated", "canonical": "#1B212B", "tonalRamp": ["#0D1117", "#151A22", "#1B212B", "#222A35", "#28313D", "#3B434F", "#8B949E", "#E6EDF3"] },
+      "seam":              { "role": "neutral",   "displayName": "Seam",              "canonical": "#262C36" },
+      "seam-hi":           { "role": "neutral",   "displayName": "Seam High",         "canonical": "#30363D" },
+      "muted-ink":         { "role": "neutral",   "displayName": "Muted Ink",         "canonical": "#8B949E" },
+      "text-ink":          { "role": "neutral",   "displayName": "Text Ink",          "canonical": "#E6EDF3" },
+      "keyword-blue":      { "role": "primary",   "displayName": "Keyword Blue",      "canonical": "#79C0FF", "tonalRamp": ["#051D4D", "#0C2D6B", "#0D419D", "#1158C7", "#1F6FEB", "#388BFD", "#79C0FF", "#CAE8FF"] },
+      "primary-blue":      { "role": "primary",   "displayName": "Commit Blue",       "canonical": "#1F6FEB", "tonalRamp": ["#051D4D", "#0C2D6B", "#0D419D", "#1158C7", "#1F6FEB", "#388BFD", "#79C0FF", "#CAE8FF"] },
+      "string-green":      { "role": "secondary", "displayName": "String Green",      "canonical": "#56D364", "tonalRamp": ["#04260F", "#033A16", "#0F5323", "#196C2E", "#238636", "#2EA043", "#56D364", "#AFF5B4"] },
+      "number-violet":     { "role": "secondary", "displayName": "Number Violet",     "canonical": "#C678DD", "tonalRamp": ["#2A0F33", "#3D1649", "#57206A", "#712B8A", "#8E3AAE", "#A855C7", "#C678DD", "#EDD3F5"] },
+      "warning-amber":     { "role": "tertiary",  "displayName": "Warning Amber",     "canonical": "#E3B341", "tonalRamp": ["#2E1A00", "#4B2900", "#6C3F00", "#9E6A03", "#BB8009", "#D29922", "#E3B341", "#F8E3A1"] },
+      "danger-red":        { "role": "tertiary",  "displayName": "Danger Red",        "canonical": "#F85149", "tonalRamp": ["#3C0A0A", "#5A1E1E", "#8E1519", "#B62324", "#DA3633", "#F85149", "#FF7B72", "#FFDCD7"] }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Page Title", "purpose": "One mono title per page (page-title), above a muted sans subtitle." },
+      "body":     { "displayName": "Body", "purpose": "Row labels, explanations, rail entries, buttons." },
+      "value":    { "displayName": "Value", "purpose": "Measured or set values, times, logs: mono with tabular figures." },
+      "label":    { "displayName": "Section Label", "purpose": "Tracked uppercase mono group and column labels (section-title), muted." },
+      "caption":  { "displayName": "Caption", "purpose": "Search-match hints in the rail and activity times." }
+    },
+    "shadows": [
+      { "name": "popover", "value": "0 6px 18px rgba(0,0,0,0.45)", "purpose": "The only shadow: popovers that float over the page." }
+    ],
+    "motion": [],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default graphite button for ordinary page actions.",
+      "html": "<button class=\"ds-btn\">Reload</button>",
+      "css": ".ds-btn { background: #1B212B; color: #E6EDF3; border: 1px solid #30363D; border-radius: 4px; padding: 5px 14px; min-height: 24px; font: 400 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; box-shadow: none; } .ds-btn:hover { background: #222A35; border-color: #3B434F; } .ds-btn:active { background: #28313D; } .ds-btn:focus-visible { outline: 2px solid #79C0FF; outline-offset: 1px; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-suggested",
+      "description": "The one filled commit-blue action in a page footer (suggested-action).",
+      "html": "<button class=\"ds-btn-primary\">Apply</button>",
+      "css": ".ds-btn-primary { background: #1F6FEB; color: #FFFFFF; border: 1px solid #388BFD; border-radius: 4px; padding: 5px 14px; min-height: 24px; font: 600 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; } .ds-btn-primary:hover { background: #2F81F7; } .ds-btn-primary:focus-visible { outline: 2px solid #79C0FF; outline-offset: 1px; }"
+    },
+    {
+      "name": "Destructive Button",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "Dashed red outline for disconnect, forget, remove, log out; always set apart by space.",
+      "html": "<button class=\"ds-btn-danger\">Disconnect</button>",
+      "css": ".ds-btn-danger { background: transparent; color: #F85149; border: 1px dashed #F85149; border-radius: 4px; padding: 5px 14px; min-height: 24px; font: 500 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; margin-left: 24px; } .ds-btn-danger:hover { background: rgba(248,81,73,0.12); border-style: solid; } .ds-btn-danger:focus-visible { outline: 2px solid #79C0FF; outline-offset: 1px; }"
+    },
+    {
+      "name": "Entry",
+      "kind": "input",
+      "refersTo": "entry",
+      "description": "Ground-coloured well for entries, dropdowns, search and spin buttons.",
+      "html": "<input class=\"ds-entry\" placeholder=\"Search settings\">",
+      "css": ".ds-entry { background: #0D1117; color: #E6EDF3; border: 1px solid #30363D; border-radius: 4px; padding: 6px 10px; font: 400 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; box-shadow: none; } .ds-entry::placeholder { color: #8B949E; } .ds-entry:focus-visible { border-color: #79C0FF; outline: 1px solid #79C0FF; outline-offset: -1px; }"
+    },
+    {
+      "name": "Settings Group",
+      "kind": "card",
+      "refersTo": "group-frame",
+      "description": "Tracked mono section label above a seam-bordered panel of label/control rows.",
+      "html": "<div class=\"ds-group\"><div class=\"ds-group-label\">SELECTED DISPLAY</div><div class=\"ds-group-frame\"><div class=\"ds-row\"><span>Resolution</span><span class=\"ds-value\">1920 × 1080</span></div><div class=\"ds-row\"><span>Refresh rate</span><span class=\"ds-value\">180.00 Hz</span></div></div></div>",
+      "css": ".ds-group { background: #0D1117; padding: 16px; font: 400 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; color: #E6EDF3; } .ds-group-label { font: 600 0.78em 'Adwaita Mono', 'DejaVu Sans Mono', monospace; letter-spacing: 0.12em; color: #8B949E; margin-bottom: 8px; } .ds-group-frame { background: #151A22; border: 1px solid #262C36; border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; } .ds-row { display: flex; justify-content: space-between; gap: 12px; } .ds-value { font-family: 'Adwaita Mono', 'DejaVu Sans Mono', monospace; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Rail",
+      "kind": "nav",
+      "refersTo": "rail-row-selected",
+      "description": "Left page list: muted rows, elevated keyword-blue selection.",
+      "html": "<nav class=\"ds-rail\"><a class=\"ds-rail-row\" href=\"#\">About</a><a class=\"ds-rail-row is-selected\" href=\"#\">Displays</a><a class=\"ds-rail-row\" href=\"#\">Keyboard</a></nav>",
+      "css": ".ds-rail { background: #0D1117; width: 200px; padding: 4px 0; display: flex; flex-direction: column; border-right: 1px solid #262C36; } .ds-rail-row { margin: 1px 6px; padding: 6px; border-radius: 4px; color: #8B949E; text-decoration: none; font: 400 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; } .ds-rail-row:hover { background: rgba(27,33,43,0.7); color: #E6EDF3; } .ds-rail-row.is-selected { background: #1B212B; color: #79C0FF; } .ds-rail-row:focus-visible { outline: 2px solid #79C0FF; outline-offset: -2px; }"
+    },
+    {
+      "name": "Activity Entry",
+      "kind": "custom",
+      "refersTo": "status-dot",
+      "description": "One session event: coloured status dot, text, mono muted time and page.",
+      "html": "<div class=\"ds-activity\"><span class=\"ds-dot ds-dot-ok\"></span><div><div>Layout applied</div><div class=\"ds-time\">19:38:23  Displays</div></div></div>",
+      "css": ".ds-activity { background: #0D1117; color: #E6EDF3; display: flex; gap: 10px; padding: 8px 16px; font: 400 14px 'Adwaita Sans', 'DejaVu Sans', sans-serif; } .ds-dot { width: 8px; height: 8px; border-radius: 4px; background: #8B949E; margin-top: 6px; flex: none; } .ds-dot-ok { background: #56D364; } .ds-time { color: #8B949E; font: 400 0.85em 'Adwaita Mono', 'DejaVu Sans Mono', monospace; }"
+    },
+    {
+      "name": "Switch",
+      "kind": "custom",
+      "refersTo": "switch-on",
+      "description": "Stock GTK switch restyled: seam track off, commit blue on.",
+      "html": "<button class=\"ds-switch\" role=\"switch\" aria-checked=\"true\"><span></span></button>",
+      "css": ".ds-switch { width: 46px; height: 24px; border-radius: 12px; background: #1F6FEB; border: 1px solid #388BFD; position: relative; padding: 0; } .ds-switch span { position: absolute; right: 2px; top: 2px; width: 18px; height: 18px; border-radius: 10px; background: #E6EDF3; } .ds-switch[aria-checked=\"false\"] { background: #30363D; border-color: #30363D; } .ds-switch[aria-checked=\"false\"] span { left: 2px; right: auto; } .ds-switch:focus-visible { outline: 2px solid #79C0FF; outline-offset: 1px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Working Surface",
+    "overview": "PivOS Settings reads like a developer's console rather than a control panel: graphite panels split by one-pixel seams, current values set in a monospaced face like a status sheet, and colour that only ever reports state. It is a native GTK 4 app (Rust, cairo renderer), so the system is written in GTK CSS (`settings/src/style.css`, loaded at application priority over the dark base theme) and in the shell helpers in `settings/src/ui.rs`; stock GTK widgets are restyled, never replaced with custom controls.\n\nThe window is three columns: a 200 px rail (search above the page list), the page in the centre, and a 260 px Activity column logging this session's events with a time and a coloured dot. Density is calm desktop density: 24 px page margins, 20 px between groups, 8 px between rows. Depth comes from tonal steps of graphite and from seams, not from shadows. The category default it refuses is the light, rounded, boxed list with a blue accent (GNOME Settings).",
+    "keyCharacteristics": [
+      "Dark-first graphite ground with three tonal steps (ground, panel, elevated) and two seam weights.",
+      "Syntax-derived accents (keyword blue, string green, number violet, amber, red) used for state only.",
+      "Monospace for page titles, section labels, times and measured values; plain sans for labels and prose.",
+      "Square-ish 4 px corners everywhere; no gradients; flat at rest.",
+      "Risky actions stand alone: dashed red outline, set apart by space."
+    ],
+    "rules": [
+      { "name": "The State-Only Colour Rule", "body": "A syntax colour appears only when it reports something: selection, success, a value, a caution, a danger. Nothing is tinted for decoration.", "section": "colors" },
+      { "name": "The One Palette, Two Renderers Rule", "body": "The cairo-drawn display canvas (`pages/displays.rs`) uses the same values as hex constants (`GROUND`, `PANEL`, `ELEVATED`, `SEAM`, `SEAM_HI`, `MUTED`, `TEXT`, `KEYWORD`, `STRING`); a colour change in `style.css` is made there too.", "section": "colors" },
+      { "name": "The Values Read Like Code Rule", "body": "Anything the machine measured or the user set as a number is monospaced with tabular figures; anything a person reads as a sentence is sans.", "section": "typography" },
+      { "name": "The Seam Rule", "body": "Columns, the footer and group frames are divided by a single 1 px seam (`pv_seam`); never by gaps of colour, gradients or shadows.", "section": "layout" },
+      { "name": "The Flat-By-Default Rule", "body": "No `box-shadow` on headerbars, frames, buttons, switches, sliders or tooltips. Only a popover, which genuinely overlaps the page, casts one.", "section": "elevation" }
+    ],
+    "dos": [
+      "**Do** take every colour from the `pv_*` tokens in `style.css` and mirror changes in the canvas constants in `pages/displays.rs`.",
+      "**Do** build pages from `ui::page`, `ui::group`, `ui::row` and `ui::with_footer`, so margins, seams and the footer stay identical across pages.",
+      "**Do** set measured values in mono with tabular figures (`value`, `mono`); colour figures violet only where they are data on a read-only sheet.",
+      "**Do** use exactly one commit-blue `suggested-action` per footer and keep destructive actions dashed red and spaced apart.",
+      "**Do** report outcomes (applied, refused, reverted) to the Activity column through `ui::set_status` / `ui::log` with the matching dot."
+    ],
+    "donts": [
+      "**Don't** add shadows or gradients to anything but a popover.",
+      "**Don't** use a syntax colour decoratively, or fill a destructive button solid red.",
+      "**Don't** round corners past 4 px except on switches and knobs.",
+      "**Don't** put page actions in the Activity column, or settings-changing actions in a page header.",
+      "**Don't** replace stock GTK widgets with custom-drawn controls; restyle them through GTK CSS."
+    ]
+  }
+}
