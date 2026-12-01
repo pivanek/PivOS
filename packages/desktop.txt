@@ -3,6 +3,8 @@ labwc
 waybar
 fuzzel
 foot
+# Super+Enter, fuzzel and GLib start the terminal chosen in Settings > Default Apps
+xdg-terminal-exec
 swaybg
 # PivOS Settings comes from packages/pivos.txt; its package pulls in gtk4, wlr-randr,
 # libpulse and gsettings-desktop-schemas. The OpenVPN plugin (import .ovpn files) is

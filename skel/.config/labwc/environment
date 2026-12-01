@@ -1,1 +1,3 @@
 XKB_DEFAULT_LAYOUT=us
+# programs that start "$TERMINAL -e ..." (fuzzel) use the default terminal
+TERMINAL=xdg-terminal-exec
