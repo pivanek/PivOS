@@ -1,0 +1,43 @@
+#!/bin/bash
+# Where the memory goes, the same way on real hardware and in the test VM (pivos-test ram).
+# Run as root (sudo), otherwise other users' processes are missing from the PSS lists.
+# "used" (free -m, procps-ng 4) is MemTotal - MemAvailable: it includes tmpfs (Shmem),
+# unreclaimable slab, page tables and kernel stacks, not only processes.
+# PSS splits shared libraries between the processes using them, so the per-process numbers add up.
+[ "$(id -u)" -eq 0 ] || echo "(not root: only your own processes are listed)"
+m() { awk -v k="$1:" '$1 == k {printf "%d", $2 / 1024}' /proc/meminfo; }
+total=$(m MemTotal); avail=$(m MemAvailable)
+echo "used (total - available)   $((total - avail)) MB"
+echo "in RAM (total - free)      $((total - $(m MemFree))) MB  (used + page cache)"
+echo "free page reporting        $(grep -q '^virtio_balloon ' /proc/modules && echo on || echo off)"
+echo "MemTotal                   $total MB  (RAM minus firmware and kernel reservations)"
+echo "MemFree                    $(m MemFree) MB"
+echo "MemAvailable               $avail MB"
+echo "  processes (AnonPages)    $(m AnonPages) MB"
+echo "  page cache (Cached)      $(m Cached) MB  (of it tmpfs/shm: $(m Shmem) MB)"
+echo "  Buffers                  $(m Buffers) MB"
+echo "  slab reclaimable         $(m SReclaimable) MB"
+echo "  slab unreclaimable       $(m SUnreclaim) MB"
+echo "  page tables              $(m PageTables) MB"
+echo "  kernel stacks            $(m KernelStack) MB"
+echo "  vmalloc                  $(m VmallocUsed) MB"
+echo "  kernel modules           $(awk '{s += $2} END {printf "%d", s / 1048576}' /proc/modules) MB  (inside vmalloc; largest: $(sort -k2 -n /proc/modules | tail -1 | awk '{printf "%s %d MB", $1, $2 / 1048576}'))"
+echo "  swap used                $(( $(m SwapTotal) - $(m SwapFree) )) MB of $(m SwapTotal) MB"
+if [ -r /sys/block/zram0/mm_stat ]; then
+  awk '{printf "  zram RAM used            %d MB (data %d MB)\n", $3 / 1048576, $1 / 1048576}' /sys/block/zram0/mm_stat
+fi
+echo
+echo "tmpfs:"
+df -m --output=used,target -t tmpfs 2>/dev/null | awk 'NR > 1 && $1 > 0 {printf "  %6d MB  %s\n", $1, $2}'
+echo
+echo "PSS by user:"
+pss=$(for d in /proc/[0-9]*; do
+  p=$(awk '/^Pss:/ {print $2}' "$d/smaps_rollup" 2>/dev/null) || continue
+  [ -n "$p" ] && [ "$p" -gt 0 ] || continue
+  printf '%s %s %s\n' "$p" "$(stat -c %U "$d")" "$(tr -d ' ' < "$d/comm")"
+done)
+echo "$pss" | awk '{u[$2] += $1; t += $1} END {for (k in u) printf "  %6.1f MB  %s\n", u[k] / 1024, k; printf "  %6.1f MB  total\n", t / 1024}' | sort -rn
+echo
+echo "PSS by program (all its processes):"
+echo "$pss" | awk '{c[$3] += $1; n[$3]++} END {for (k in c) printf "  %6.1f MB  %-22s x%d\n", c[k] / 1024, k, n[k]}' | sort -rn | head -25
+
