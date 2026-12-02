@@ -47,7 +47,7 @@ diagnostics that make the system manageable without a terminal.
 - Hardware range: from VMs and old laptops to gaming desktops; multiple monitors,
   rotated monitors, NVIDIA (including older Pascal cards on the 580xx driver).
 - The settings app is opened briefly, used, and closed; it must start fast and stay
-  small (it uses GTK's software renderer, about 25 MB).
+  small (it uses GTK's software renderer, about 30 MB PSS).
 - Built and tested by scripts: `build.sh` (ISO), `installer/pivos-install`,
   `tests/pivos-test` (headless QEMU VM with screenshots).
 
