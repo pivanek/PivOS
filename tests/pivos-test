@@ -574,12 +574,19 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings about", f"{env} pivos-settings about",
           r"(?m)^Cores / threads +\d+ / \d+")
     # every page opens without a crash (screenshots in shots/ for a look)
-    for page in ("about", "displays", "keyboard", "language", "network", "sound", "apps", "diagnostics"):
+    for page in ("about", "displays", "keyboard", "language", "network", "sound", "apps", "packages", "diagnostics"):
         code, out = guest(f"{env} setsid pivos-settings --page {page} >/tmp/pivos-settings.log 2>&1 & "
                           f"sleep 4; pgrep -u {user} -x pivos-settings && cat /tmp/pivos-settings.log")
+        # an unknown page only prints that and opens About
+        code = code or int("unknown page" in out)
         results.record(code == 0, f"{label}: pivos-settings page {page} stays open", out)
         screenshot(f"{label}-settings-{page}")
         guest(f"pkill -u {user} -x pivos-settings; sleep 1; true")
+    # a dependency nothing needs is offered for removal, a system package is not
+    guest("pacman -D --asdeps xclip")
+    check(results, f"{label}: pivos-settings lists packages", f"{env} pivos-settings packages",
+          r"(?ms)^package +labwc .*Part of the system$.*^unused +xclip .*^cache +\d+ packages")
+    guest("pacman -D --asexplicit xclip")
     # labwc read environment.d at login (put there before it, see check_installed):
     # the Keyboard and Language pages write their settings there
     if user != "live":  # the live ISO's skel comes from the ISO, not the working tree

@@ -168,8 +168,8 @@ PivOS is an independent hobby project. It is not affiliated with Arch Linux or C
 
 The settings application has its own repository,
 [pivanek/pivos-settings](https://github.com/pivanek/pivos-settings): displays, appearance
-(themes for the whole desktop), keyboard, language, network, sound, default apps, system
-information and diagnostics. PivOS installs it as the package `pivos-settings` (`packages/pivos.txt`) from
+(themes for the whole desktop), keyboard, language, network, sound, default apps, packages,
+system information and diagnostics. PivOS installs it as the package `pivos-settings` (`packages/pivos.txt`) from
 PivOS's own pacman repository `[pivos]`, so it updates with `pacman -Syu`:
 
 ```
