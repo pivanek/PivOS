@@ -574,7 +574,7 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings about", f"{env} pivos-settings about",
           r"(?m)^Cores / threads +\d+ / \d+")
     # every page opens without a crash (screenshots in shots/ for a look)
-    for page in ("about", "displays", "keyboard", "mouse", "language", "network", "sound", "apps", "packages", "diagnostics"):
+    for page in ("about", "displays", "keyboard", "mouse", "language", "datetime", "network", "sound", "apps", "packages", "diagnostics"):
         code, out = guest(f"{env} setsid pivos-settings --page {page} >/tmp/pivos-settings.log 2>&1 & "
                           f"sleep 4; pgrep -u {user} -x pivos-settings && cat /tmp/pivos-settings.log")
         # an unknown page only prints that and opens About
@@ -584,6 +584,8 @@ def check_settings(results, user, label):
         guest(f"pkill -u {user} -x pivos-settings; sleep 1; true")
     check(results, f"{label}: pivos-settings mouse reads rc.xml", f"{env} pivos-settings mouse",
           r"(?m)^mouse +speed -?\d\.\d\d  accel (on|off) ")
+    check(results, f"{label}: pivos-settings time reads timedatectl", f"{env} pivos-settings time",
+          r"(?m)^timezone +\S+/\S+\n^ntp +(yes|no) ")
     # a dependency nothing needs is offered for removal, a system package is not
     guest("pacman -D --asdeps xclip")
     check(results, f"{label}: pivos-settings lists packages", f"{env} pivos-settings packages",
