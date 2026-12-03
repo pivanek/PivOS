@@ -1,0 +1,57 @@
+# Publishes the pacman repository [pivos]: takes the package of the latest release of every
+# repository in repo/sources.txt, makes one repository database and uploads all of it to
+# this repository's release "repo":
+#   [pivos]
+#   SigLevel = Optional TrustAll
+#   Server = https://github.com/pivanek/PivOS/releases/download/repo
+# Runs by hand (Actions > pivos-repo > Run workflow, e.g. right after an app's release),
+# once a day, and when repo/sources.txt changes.
+name: pivos-repo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4 * * *'
+  push:
+    branches: [master]
+    paths: ['repo/sources.txt', 'tools/pivos-repo.sh', '.github/workflows/pivos-repo.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pivos-repo
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git github-cli
+
+      - uses: actions/checkout@v4
+
+      - name: Collect the packages and make the database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/pivos-repo.sh --published
+
+      - name: Publish in the release "repo"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          R="--repo $GITHUB_REPOSITORY"
+          gh release view repo $R >/dev/null 2>&1 || gh release create repo $R --latest=false \
+            --title "pacman repository [pivos]" \
+            --notes "Server = https://github.com/$GITHUB_REPOSITORY/releases/download/repo"
+          cd out/pivos-repo
+          # database last: pacman never sees a database whose package is not uploaded yet
+          gh release upload repo $R --clobber ./*.pkg.tar.zst
+          gh release upload repo $R --clobber pivos.db pivos.files pivos.db.tar.gz pivos.files.tar.gz
+          # remove packages the database no longer lists (older versions)
+          gh release view repo $R --json assets -q '.assets[].name' | grep '\.pkg\.tar\.zst$' |
+            while read -r old; do
+              [ -e "$old" ] || gh release delete-asset repo "$old" $R --yes
+            done

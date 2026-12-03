@@ -166,20 +166,31 @@ PivOS is an independent hobby project. It is not affiliated with Arch Linux or C
 
 ## PivOS Settings
 
-The settings application has its own repository,
-[pivanek/pivos-settings](https://github.com/pivanek/pivos-settings): displays, appearance
-(themes for the whole desktop), keyboard, language, network, sound, default apps, packages,
-system information and diagnostics. PivOS installs it as the package `pivos-settings` (`packages/pivos.txt`) from
-PivOS's own pacman repository `[pivos]`, so it updates with `pacman -Syu`:
+PivOS's own applications live in their own repositories and are installed as packages
+from PivOS's pacman repository `[pivos]`, so they update with `pacman -Syu`:
+
+- [pivanek/pivos-settings](https://github.com/pivanek/pivos-settings) (`pivos-settings`):
+  displays, appearance (themes for the whole desktop), keyboard, language, network, sound,
+  default apps, packages, system information and diagnostics.
+- [pivanek/pivos-shot](https://github.com/pivanek/pivos-shot) (`pivos-shot`): screenshots.
+  `Print` saves all monitors to `~/Pictures/Screenshots` and copies them at once;
+  `Super+Shift+S` freezes the screen for selecting an area, then Copy, Save or Save as.
+
+`[pivos]` works on any Arch-based system:
 
 ```
 [pivos]
 SigLevel = Optional TrustAll
-Server = https://github.com/pivanek/pivos-settings/releases/download/repo
+Server = https://github.com/pivanek/PivOS/releases/download/repo
 ```
 
-`build.sh` adds `[pivos]` to the live system. Clone pivos-settings next to PivOS and run
-its `tools/build-repo.sh` to build the ISO and the tests with your local version: build.sh
-then takes `../pivos-settings/out/repo` (or `$PIVOS_REPO`) and copies it into the ISO, so
-installing needs no published repository. The installed system keeps `[pivos]` only when
-the published repository is reachable. Packages are not signed yet.
+`repo/sources.txt` lists the packages and the repositories that release them. Each app
+publishes its package in its own GitHub release (on a version tag); the workflow
+`pivos-repo` here takes the latest of each and publishes them with one database in this
+repository's release `repo` (by hand from Actions, daily, and when the list changes).
+
+Locally, `tools/pivos-repo.sh --build` builds every app cloned next to PivOS and makes
+`out/pivos-repo` (an app without a local clone comes from its latest release). `build.sh`
+copies that into the ISO (or `$PIVOS_REPO`), so installing needs no published repository;
+the tests run it themselves. The installed system keeps `[pivos]` only when the published
+repository is reachable. Packages are not signed yet.

@@ -456,15 +456,13 @@ def sync_tree(results):
 
 
 def sync_pivos_repo(results):
-    """Builds the [pivos] packages from the pivos-settings checkout and makes the live system
-    install them from a local copy (also on ISOs built before [pivos] existed)."""
-    if not (PIVOS_SETTINGS / "tools/build-repo.sh").exists():
-        raise TestError(f"no pivos-settings checkout at {PIVOS_SETTINGS} "
-                        "(clone it next to PivOS, or set PIVOS_SETTINGS_SRC)")
-    build = subprocess.run([str(PIVOS_SETTINGS / "tools/build-repo.sh")], capture_output=True, text=True)
+    """Builds the [pivos] packages from the checkouts next to PivOS (repo/sources.txt) and
+    makes the live system install them from a local copy (also on ISOs built before)."""
+    build = subprocess.run([str(SRC / "tools/pivos-repo.sh"), "--build"], capture_output=True, text=True)
     if build.returncode != 0:
-        raise TestError(f"building the [pivos] packages failed:\n{(build.stdout + build.stderr)[-3000:]}")
-    repo = PIVOS_SETTINGS / "out/repo"
+        raise TestError(f"making the [pivos] repository failed:\n{(build.stdout + build.stderr)[-3000:]}")
+    results.info("[pivos]: " + ", ".join(l[3:] for l in build.stdout.splitlines() if l.startswith(">> ")))
+    repo = SRC / "out/pivos-repo"
     guest("rm -rf /usr/share/pivos/repo && mkdir -p /usr/share/pivos/repo")
     for f in sorted(repo.iterdir()):
         if f.name in ("pivos.db", "pivos.files") or f.name.endswith(".pkg.tar.zst"):
@@ -473,11 +471,11 @@ def sync_pivos_repo(results):
     code, out = guest("""set -e
       sed -i '/^\\[pivos\\]/,/^\\s*$/d' /etc/pacman.conf
       printf '\\n[pivos]\\nSigLevel = Optional TrustAll\\nServer = file:///usr/share/pivos/repo\\n%s\\n' \\
-        'Server = https://github.com/pivanek/pivos-settings/releases/download/repo' >> /etc/pacman.conf
+        'Server = https://github.com/pivanek/PivOS/releases/download/repo' >> /etc/pacman.conf
       pacman -Sy --noconfirm >/dev/null
-      # the live session itself runs the new build (older ISOs had it in /usr/local/bin)
+      # the live session itself runs the new builds (older ISOs had settings in /usr/local/bin)
       rm -f /usr/local/bin/pivos-settings
-      pacman -U --noconfirm --needed /usr/share/pivos/repo/pivos-settings-*.pkg.tar.zst >/dev/null""")
+      pacman -U --noconfirm --needed /usr/share/pivos/repo/*.pkg.tar.zst >/dev/null""")
     if code != 0:
         raise TestError(f"installing the [pivos] packages in the live system failed:\n{out}")
 
@@ -698,7 +696,7 @@ def check_installed(results, label):
 def suite_static(results):
     results.section("static")
     scripts = ["build.sh", "installer/pivos-install", "tools/check_packages.sh",
-               "bin/pivos-clipboard-bridge"]
+               "tools/pivos-repo.sh", "bin/pivos-clipboard-bridge"]
     for script in scripts:
         run = subprocess.run(["bash", "-n", script], cwd=SRC, capture_output=True, text=True)
         results.record(run.returncode == 0, f"bash -n {script}", run.stderr)

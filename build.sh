@@ -31,20 +31,21 @@ AIR=$BUILD/airootfs                      # = root of the live system
 # 0) check package lists; prints bad packages and stops the build
 "$SRC/tools/check_packages.sh" || die "build stopped, fix the package lists"
 
-# 0b) PivOS's own packages ([pivos] repository, see packages/pivos.txt): a local build of
-# the pivos-settings repository wins (offline, unreleased changes), else the published one
-PIVOS_URL=https://github.com/pivanek/pivos-settings/releases/download/repo
-LOCAL_REPO=${PIVOS_REPO:-$SRC/../pivos-settings/out/repo}
+# 0b) PivOS's own packages ([pivos] repository, see packages/pivos.txt and repo/sources.txt):
+# a local one made by tools/pivos-repo.sh wins (offline, unreleased changes), else the
+# published one
+PIVOS_URL=https://github.com/pivanek/PivOS/releases/download/repo
+LOCAL_REPO=${PIVOS_REPO:-$SRC/out/pivos-repo}
 if [[ -f $LOCAL_REPO/pivos.db ]]; then
   LOCAL_REPO=$(realpath "$LOCAL_REPO")
   echo ">> [pivos]: local packages from $LOCAL_REPO"
 else
   LOCAL_REPO=
-  echo ">> [pivos]: packages from $PIVOS_URL (no local build; make one: ../pivos-settings/tools/build-repo.sh)"
+  echo ">> [pivos]: packages from $PIVOS_URL (no local one; make it as a normal user: tools/pivos-repo.sh --build)"
 fi
 # [pivos] block for a pacman.conf; $1 = a Server line tried first (or empty)
 pivos_block() {
-  printf '\n[pivos]\n# PivOS packages (pivos-settings). Not signed yet.\nSigLevel = Optional TrustAll\n'
+  printf '\n[pivos]\n# PivOS packages (repo/sources.txt). Not signed yet.\nSigLevel = Optional TrustAll\n'
   [[ -z $1 ]] || printf '%s\n' "$1"
   printf 'Server = %s\n' "$PIVOS_URL"
 }
