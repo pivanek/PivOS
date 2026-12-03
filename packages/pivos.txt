@@ -2,3 +2,5 @@
 # https://github.com/pivanek/PivOS/releases/download/repo (sources: repo/sources.txt)
 # build.sh takes a local one when there is one (tools/pivos-repo.sh makes out/pivos-repo)
 pivos-settings
+# screenshots: Print and Super+Shift+S in skel's labwc rc.xml; pulls in grim and wl-clipboard
+pivos-shot

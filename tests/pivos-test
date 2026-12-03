@@ -239,6 +239,36 @@ def press(*keys):
         time.sleep(0.08)
 
 
+def screen_size():
+    """Width and height of the guest screen, from a screendump's PNG header."""
+    data = screenshot("_size").read_bytes()
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def pointer_to(x, y, size):
+    w, h = size
+    qmp("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
+        {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}}]})
+    time.sleep(0.03)
+
+
+def mouse_button(down):
+    qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
+    time.sleep(0.08)
+
+
+def drag(start, end, steps=12):
+    """Left button drag between two screen points (pixels); start == end is a click."""
+    size = screen_size()
+    pointer_to(*start, size)
+    mouse_button(True)
+    for i in range(1, steps + 1):
+        pointer_to(start[0] + (end[0] - start[0]) * i / steps,
+                   start[1] + (end[1] - start[1]) * i / steps, size)
+    mouse_button(False)
+
+
 SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
            '(': '9', ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left',
            '}': 'bracket_right', ':': 'semicolon', '"': 'apostrophe', '<': 'comma',
@@ -357,6 +387,8 @@ def vm_start(iso=None, extra_disk=None, disk=DISK):
         # firmware boot entries; the guest hands pages it frees back to the host, so QEMU's RSS follows
         # what the guest uses instead of keeping every page it ever touched
         "-device", "virtio-balloon-pci,free-page-reporting=on,addr=0x10",
+        # absolute pointer: the tests click and drag at screen coordinates (QMP input-send-event)
+        "-device", "virtio-tablet-pci,addr=0x11",
         "-device", "virtio-serial-pci",
         "-chardev", f"socket,id=qga0,path={RUN}/qga.sock,server=on,wait=off",
         "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
@@ -591,11 +623,88 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings lists packages", f"{env} pivos-settings packages",
           r"(?ms)^package +labwc .*Part of the system$.*^unused +xclip .*^cache +\d+ packages")
     guest("pacman -D --asexplicit xclip")
+    shot_checks(results, user, label, env)
     # labwc read environment.d at login (put there before it, see check_installed):
     # the Keyboard and Language pages write their settings there
     if user != "live":  # the live ISO's skel comes from the ISO, not the working tree
         default_apps_checks(results, user, label, env)
         theme_checks(results, user, label, env)
+
+
+def shot_checks(results, user, label, env):
+    """pivos-shot: the whole screen to a file and the clipboard; the area overlay with a
+    mouse selection and its toolbar: Save, Copy, Save as, Esc."""
+    shots = f"/home/{user}/Pictures/Screenshots"
+    check(results, f"{label}: pivos-shot full saves a PNG",
+          f"p=$({env} pivos-shot full) && echo \"$p\" && file -b \"$p\"",
+          rf"^{shots}/Screenshot_[\d_-]+\.png\nPNG image data, \d+ x \d+")
+    check(results, f"{label}: pivos-shot full copied it to the clipboard",
+          f"{env} wl-paste --list-types", r"(?m)^image/png$")
+    guest(f"rm -f {shots}/*.png")
+
+    def region(name):
+        code, out = guest(f"{env} setsid pivos-shot region >/tmp/pivos-shot.log 2>&1 & "
+                          f"sleep 3; pgrep -u {user} -x pivos-shot")
+        results.record(code == 0, f"{label}: pivos-shot region shows the overlay ({name})", out)
+        return code == 0
+
+    def ended(name, pattern):
+        code, out = guest(f"sleep 2; ! pgrep -u {user} -x pivos-shot && cat /tmp/pivos-shot.log")
+        results.record(code == 0 and re.search(pattern, out) is not None,
+                       f"{label}: pivos-shot {name}", out)
+        guest(f"pkill -u {user} -x pivos-shot; true")
+
+    # about 400 x 200 (the pointer may land one pixel off)
+    size = r"PNG image data, 40[01] x 20[01],"
+    if region("save"):
+        drag((200, 200), (600, 400))
+        time.sleep(0.5)
+        screenshot(f"{label}-shot-toolbar")
+        press("ctrl-s")
+        ended("Save writes the selection", rf"(?m)^{shots}/Screenshot_[\d_-]+\.png$")
+        check(results, f"{label}: the saved selection is 400 x 200",
+              f"file -b {shots}/*.png", size)
+        guest(f"rm -f {shots}/*.png")
+    if region("copy"):
+        drag((100, 100), (500, 300))
+        time.sleep(0.5)
+        press("ret")
+        ended("Enter copies the selection", r"copied to the clipboard")
+        check(results, f"{label}: the clipboard has the selection, no file is saved",
+              f"{env} wl-paste --type image/png | file -b -; ls {shots} | wc -l", size + r".*\n0$")
+    if region("copy error"):
+        # without wl-copy the overlay stays and says why; Enter works once it is back
+        guest("mv /usr/bin/wl-copy /usr/bin/wl-copy.off")
+        drag((100, 100), (500, 300))
+        time.sleep(0.5)
+        press("ret")
+        time.sleep(1)
+        screenshot(f"{label}-shot-copy-error")
+        code, out = guest(f"pgrep -u {user} -x pivos-shot && cat /tmp/pivos-shot.log")
+        results.record(code == 0 and "wl-copy is missing" in out,
+                       f"{label}: a failed copy keeps the overlay and says why", out)
+        guest("mv /usr/bin/wl-copy.off /usr/bin/wl-copy")
+        press("ret")
+        ended("Enter copies once wl-copy is back", r"copied to the clipboard")
+    if region("save as"):
+        drag((640, 400), (640, 400))  # a click: the whole monitor
+        time.sleep(0.5)
+        press("ctrl-shift-s")
+        time.sleep(2)
+        screenshot(f"{label}-shot-save-as")
+        press("ret")  # the suggested name in Pictures/Screenshots
+        ended("Save as saves where the dialog says", rf"(?m)^{shots}/Screenshot_[\d_-]+\.png$")
+        w, h = screen_size()
+        check(results, f"{label}: a click took the whole monitor ({w} x {h})",
+              f"file -b {shots}/*.png", rf"PNG image data, {w} x {h},")
+        guest(f"rm -f {shots}/*.png")
+    if region("cancel"):
+        screenshot(f"{label}-shot-region")
+        press("esc")
+        ended("Esc cancels", r"cancelled")
+    if user != "live":
+        check(results, f"{label}: Print and Super+Shift+S are bound to pivos-shot",
+              f"grep -c 'command=\"pivos-shot \\(full\\|region\\)\"' /home/{user}/.config/labwc/rc.xml", r"^2$")
 
 
 def default_apps_checks(results, user, label, env):
@@ -669,6 +778,7 @@ def check_installed(results, label):
     check(results, "multilib is enabled", "pacman-conf --repo-list", r"^multilib$")
     check(results, "pacman databases sync", "pacman -Sy --noconfirm >/dev/null && pacman -Q linux-cachyos")
     check(results, "pivos-settings is installed as a package", "pacman -Q pivos-settings", r"^pivos-settings \d")
+    check(results, "pivos-shot is installed as a package", "pacman -Q pivos-shot", r"^pivos-shot \d")
     check_none(results, "pacman.conf has no link to the ISO's [pivos] copy",
                "grep -n 'file:///usr/share/pivos/repo' /etc/pacman.conf || true")
     check(results, "chwd installed the qemu profile", "chwd --list-installed", r"qemu")

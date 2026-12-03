@@ -9,5 +9,13 @@
     <keybind key="W-d">
       <action name="Execute" command="fuzzel" />
     </keybind>
+    <!-- screenshots (pivos-shot): Print = all monitors, saved and copied at once;
+         Super+Shift+S = select an area, then Copy, Save or Save as -->
+    <keybind key="Print">
+      <action name="Execute" command="pivos-shot full" />
+    </keybind>
+    <keybind key="W-S-s">
+      <action name="Execute" command="pivos-shot region" />
+    </keybind>
   </keyboard>
 </labwc_config>
