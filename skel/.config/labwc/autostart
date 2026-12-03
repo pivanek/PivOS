@@ -7,3 +7,5 @@ swaybg -c "$(cat ~/.config/pivos/theme/background 2>/dev/null || echo '#0D1117')
 # saved display layout from PivOS Settings (does nothing until one is saved)
 pivos-settings displays apply >/dev/null 2>&1 &
 waybar >/dev/null 2>&1 &
+# apps from ~/.config/autostart and /etc/xdg/autostart (PivOS Settings > Startup Apps)
+pivos-settings autostart run >/dev/null 2>&1 &

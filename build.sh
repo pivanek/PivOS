@@ -136,7 +136,8 @@ if (( DEV )); then
   # shared clipboard with the host; the system daemon spice-vdagentd is started by udev
   # when the SPICE channel exists, this is the per-session agent (works through Xwayland)
   # spice-vdagent talks only to X11, pivos-clipboard-bridge copies between X11 and Wayland
-  printf '%s\n' 'spice-vdagent >/dev/null 2>&1 &' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
+  # spice-vdagent itself starts from /etc/xdg/autostart (pivos-settings autostart run)
+  printf '%s\n' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
     >> "$AIR/home/live/.config/labwc/autostart"
 fi
 

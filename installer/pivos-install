@@ -514,7 +514,8 @@ cp -a "$SKEL_DIR/." /mnt/etc/skel/
 if (( DEV )); then
   # shared clipboard with the host (packages from vm-guest.txt); not added to a kept home
   install -Dm755 /usr/share/pivos/bin/pivos-clipboard-bridge /mnt/usr/local/bin/pivos-clipboard-bridge
-  printf '%s\n' 'spice-vdagent >/dev/null 2>&1 &' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
+  # spice-vdagent itself starts from /etc/xdg/autostart (pivos-settings autostart run)
+  printf '%s\n' 'pivos-clipboard-bridge >/dev/null 2>&1 &' \
     >> /mnt/etc/skel/.config/labwc/autostart
 fi
 # wheel = administrators; audio/video/input groups are not needed, systemd-logind

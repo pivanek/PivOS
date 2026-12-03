@@ -4,7 +4,7 @@
 # spice-vdagent shares the clipboard with the VM host but talks only to X11, and labwc
 # passes the clipboard between X11 and Wayland only for a focused X11 window, which
 # spice-vdagent does not have.
-# Started from the labwc autostart, after spice-vdagent.
+# Started from the labwc autostart; spice-vdagent from /etc/xdg/autostart.
 set -u
 
 if [[ ${1:-} == --to-x ]]; then
