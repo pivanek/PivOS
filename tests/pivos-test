@@ -23,6 +23,8 @@ Test suites:
   pivos-test dualboot           install to a partition next to a fake Windows on its own disk
   pivos-test ram                RAM of the disk from "install": login screen, idle desktop,
                                 caches dropped; breakdown in out/test/ram.txt
+  pivos-test passwords          optional Passwords (oo7) of pivos-settings on the disk from
+                                "install": install, unlock at login, CLI, remove
   pivos-test all                static, live, refuse, install, reinstall, layers, dualboot
 
 Manual control of one VM (it keeps running between the commands):
@@ -1013,6 +1015,101 @@ def suite_ram(results, args):
         vm_stop()
 
 
+def suite_passwords(results, args):
+    """Optional Passwords component (oo7) of pivos-settings, on the disk from "install":
+    the install script of the PivOS Apps page, unlocking at login, the passwords CLI, and
+    the remove script. Uses a local build of the pivos-settings checkout, put in
+    /usr/local/bin for this test only."""
+    results.section("Passwords (oo7)")
+    need_installed_disk()
+    build = subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
+                            str(PIVOS_SETTINGS / "Cargo.toml")], capture_output=True, text=True)
+    if build.returncode != 0:
+        raise TestError(f"building pivos-settings failed:\n{build.stderr[-3000:]}")
+    binary = (PIVOS_SETTINGS / "target/release/pivos-settings").read_bytes()
+    env = (f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) "
+           f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus WAYLAND_DISPLAY=wayland-0")
+    # the scripts run sudo in a terminal; here pacman's question gets "y" and sudo no password
+    sudoers = "/etc/sudoers.d/90-pivos-test"
+
+    def login(name):
+        boot(name)
+        guest_write("/usr/local/bin/pivos-settings", binary)
+        guest("chmod 755 /usr/local/bin/pivos-settings")
+        if not graphical_login(results, name):
+            raise TestError("login failed")
+        time.sleep(5)
+
+    def run_script(which):
+        return guest(f"echo '{USER} ALL=(ALL) NOPASSWD: ALL' > {sudoers} && chmod 440 {sudoers} && "
+                     f"{env} pivos-settings passwords script {which} > /tmp/pw-{which}.sh && "
+                     f"cd /home/{USER} && yes | {env} bash /tmp/pw-{which}.sh; rm -f {sudoers}", timeout=600)
+
+    login("passwords-before")
+    try:
+        if guest("pacman -Q oo7")[0] == 0:  # left by an earlier run
+            run_script("remove")
+        guest(f"rm -rf /home/{USER}/.local/share/keyrings")
+        check(results, "without oo7 the CLI says the service is not running",
+              f"{env} pivos-settings passwords", r"(?m)^service +not running$")
+        code, out = run_script("install")
+        results.record(code == 0 and "Passwords are set up" in out, "install script of the PivOS Apps page", out)
+        check(results, "oo7 installed and started for every user at login",
+              "pacman -Q oo7 && test -L /etc/systemd/user/default.target.wants/oo7-daemon.service")
+        check(results, "PAM unlocks it at login and follows passwd (lines skipped without the module)",
+              "grep -c '^-.*pam_oo7.so' /etc/pam.d/greetd /etc/pam.d/passwd", r"greetd:2\s+.*passwd:1")
+        code, out = run_script("install")
+        check(results, "installing twice adds no PAM line twice",
+              "grep -c pam_oo7 /etc/pam.d/greetd", r"^2$")
+        shutdown_guest()
+        vm_stop()
+
+        login("passwords")
+        check(results, "the login made the keyring and unlocked it",
+              f"{env} pivos-settings passwords", r"(?m)^service +oo7$\n^keyring +Login \(unlocked\)$\n^files +private$")
+        check(results, "an app stores and reads a secret (secret-tool, libsecret)",
+              f"echo test-secret | {env} secret-tool store --label='Test token' service pivos-test user {USER} && "
+              f"{env} secret-tool lookup service pivos-test user {USER}", r"^test-secret$")
+        check(results, "the stored item is listed", f"{env} pivos-settings passwords",
+              r"(?m)^item +pivos-test +Test token$")
+        code, out = guest(f"{env} setsid pivos-settings --page passwords >/tmp/pivos-settings.log 2>&1 & "
+                          f"sleep 4; pgrep -u {USER} -x pivos-settings && cat /tmp/pivos-settings.log")
+        results.record(code == 0 and "unknown page" not in out, "Passwords page stays open", out)
+        screenshot("passwords-page")
+        guest(f"pkill -u {USER} -x pivos-settings; sleep 1; true")
+        check(results, "Lock now: apps cannot read it",
+              f"{env} pivos-settings passwords lock && ! {env} secret-tool lookup service pivos-test user {USER}")
+        check(results, "a wrong password does not unlock it",
+              f"echo wrong-password | {env} pivos-settings passwords unlock; {env} pivos-settings passwords",
+              r"(?s)(?=.*Wrong password)(?=.*Login \(locked\))")  # stderr comes after stdout
+        check(results, "the login password unlocks it",
+              f"echo '{PASSWORD}' | {env} pivos-settings passwords unlock && "
+              f"{env} secret-tool lookup service pivos-test user {USER}", r"^test-secret$")
+        check(results, "change the keyring password and back",
+              f"printf '%s\\n' '{PASSWORD}' 'other-pw-123' | {env} pivos-settings passwords change && "
+              f"{env} pivos-settings passwords lock && ! echo '{PASSWORD}' | {env} pivos-settings passwords unlock && "
+              f"echo other-pw-123 | {env} pivos-settings passwords unlock && "
+              f"printf '%s\\n' other-pw-123 '{PASSWORD}' | {env} pivos-settings passwords change")
+        check(results, "delete an item",
+              f"p=$({env} busctl --user call org.freedesktop.secrets /org/freedesktop/secrets "
+              "org.freedesktop.Secret.Service SearchItems 'a{ss}' 1 service pivos-test | grep -o '\"/[^\"]*\"' | head -1 | tr -d '\"') && "
+              f"{env} pivos-settings passwords delete \"$p\" && ! {env} secret-tool lookup service pivos-test user {USER}")
+
+        code, out = run_script("remove")
+        results.record(code == 0 and "Removed." in out, "remove script of the PivOS Apps page", out)
+        check_none(results, "nothing of oo7 left in PAM or systemd",
+                   "pacman -Q oo7 2>/dev/null; grep -h pam_oo7 /etc/pam.d/greetd /etc/pam.d/passwd; "
+                   "ls /etc/systemd/user/default.target.wants/ | grep oo7; true")
+        shutdown_guest()
+        vm_stop()
+
+        login("passwords-after")  # the login works again without the module
+        guest(f"rm -rf /home/{USER}/.local/share/keyrings /usr/local/bin/pivos-settings")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
 def need_installed_disk():
     # an empty qcow2 has well under 1 MiB, an installed system gigabytes
     if not DISK.exists() or DISK.stat().st_size < 1024**2:
@@ -1235,7 +1332,8 @@ def cmd_vm(args):
 
 SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
           "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
-          "layers": suite_layers, "dualboot": suite_dualboot, "ram": suite_ram}
+          "layers": suite_layers, "dualboot": suite_dualboot, "ram": suite_ram,
+          "passwords": suite_passwords}
 ALL = ["static", "live", "refuse", "install", "reinstall", "layers", "dualboot"]
 
 
