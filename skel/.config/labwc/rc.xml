@@ -45,4 +45,8 @@
       <action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" />
     </keybind>
   </keyboard>
+  <!-- Alt+Tab shows live window thumbnails in a grid, only on the focused monitor -->
+  <windowSwitcher>
+    <osd show="yes" style="thumbnail" output="focused" thumbnailLabelFormat="%T" />
+  </windowSwitcher>
 </labwc_config>
