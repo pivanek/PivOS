@@ -1,7 +1,10 @@
 # Packages of the [pivos] pacman repository: package name and the GitHub repository that
-# publishes it. Each release of that repository has the package (.pkg.tar.zst) as an asset.
-# tools/pivos-repo.sh collects them (a local build in ../<name>/out/repo wins) and makes one
-# repository; the GitHub workflow pivos-repo.yml publishes it in this repository's release
-# "repo":  Server = https://github.com/pivanek/PivOS/releases/download/repo
+# publishes it. Each release of that repository has the package (.pkg.tar.zst) as an asset;
+# one repository may publish several packages (pivos-settings also builds pivos-displayd).
+# tools/pivos-repo.sh collects them (a local build in ../PivOS-Apps/<repository>/out/repo
+# wins) and makes one repository; the GitHub workflow pivos-repo.yml publishes it in this
+# repository's release "repo":  Server = https://github.com/pivanek/PivOS/releases/download/repo
 pivos-settings  pivanek/pivos-settings
+pivos-displayd  pivanek/pivos-settings
 pivos-shot      pivanek/pivos-shot
+pivos-player    pivanek/pivos-player
