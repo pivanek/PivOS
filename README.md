@@ -176,6 +176,10 @@ from PivOS's pacman repository `[pivos]`, so they update with `pacman -Syu`:
   `Print` saves all monitors to `~/Pictures/Screenshots` and copies them at once;
   `Super+Shift+S` freezes the screen for selecting an area, then Copy, Save or Save as.
 
+Media keys and headset buttons (play/pause, next, previous, stop) go to the player that
+was active last, over MPRIS (`playerctl` and `playerctld`): browsers, Spotify, VLC and
+other players that support MPRIS. Volume keys change the default output (`wpctl`).
+
 `[pivos]` works on any Arch-based system:
 
 ```

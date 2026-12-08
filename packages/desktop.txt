@@ -14,6 +14,9 @@ xorg-xwayland
 pipewire
 pipewire-pulse
 wireplumber
+# media keys and headset buttons: play/pause/next over MPRIS (labwc rc.xml, playerctld
+# in the autostart)
+playerctl
 # realtime priority for PipeWire (fewer audio dropouts under load, e.g. in games)
 rtkit
 # Bluetooth (headphones): daemon, bluetoothctl, TUI manager (fuzzel: "Bluetooth");
