@@ -3,10 +3,9 @@
 **A minimal, reinstall-anytime Arch-based Linux for gaming and development, with a
 classic floating-window Wayland desktop.**
 
-> 🚧 **Early development (v0.1).** The ISO and the installer work in a virtual machine:
-> the live ISO boots into labwc, the installer wipes a whole disk and installs PivOS,
-> and the installed system boots into the desktop. There is no ISO to download yet,
-> and nothing here has been tested on real hardware.
+> 🚧 **Early development (v0.3 in progress).** The ISO and the installer work in a virtual
+> machine and on the author's PC (NVIDIA GTX 1070, two monitors), where PivOS is the daily
+> system. There is no ISO to download yet, and no other hardware has been tested.
 
 ## Why PivOS
 
@@ -24,7 +23,7 @@ classic floating-window Wayland desktop.**
 
 | Part       | Choice                                                                    |
 | ---------- | ------------------------------------------------------------------------- |
-| Base       | Arch Linux, built with the official`archiso` (`releng` profile)           |
+| Base       | Arch Linux + CachyOS repositories and kernel, built with the official `archiso` (`releng` profile) |
 | Desktop    | [labwc](https://labwc.github.io/) (Wayland), waybar, fuzzel, foot, swaybg |
 | Audio      | PipeWire + WirePlumber                                                    |
 | Filesystem | btrfs with subvolumes:`@`, `@home`, `@log`, `@pkg`, `@snapshots`          |
@@ -50,13 +49,21 @@ after login with the labwc desktop and waybar running:
 
 ## Roadmap
 
-- [X]  **v0.1:** live ISO boots into labwc. The installer wipes a whole disk and installs
-  PivOS (btrfs + GRUB). After a reboot you log in to labwc.
-- [X]  v0.2: Boot animation, graphical login (greetd + ReGreet), reinstall that keeps @home.
-- [X]  v0.2-dev: Reinstall keeps also package cache, linked clipboard between VM and host.
-- [ ]  v0.3: CachyOS repositories and kernel, NVIDIA drivers including older (Pascal) GPUs.
-- [ ]  Planned to full release: BIOS support, keyboard/locale/timezone selection, own package
-  repository, Own installer (optional layers (development, gaming, virtualization), Openbox X11 session), branding.
+Milestones and their criteria are on GitHub:
+[milestones](https://github.com/pivanek/PivOS/milestones).
+
+- [X]  **v0.1:** live ISO boots into labwc; the installer wipes a whole disk and installs
+  PivOS (btrfs + GRUB); after a reboot you log in to labwc.
+- [X]  **v0.2:** boot animation, graphical login (greetd + ReGreet), reinstall that keeps
+  `@home`; dev builds keep the package cache and share the clipboard with the VM host.
+- [X]  CachyOS repositories and kernel, drivers through `chwd` (NVIDIA 580xx for Pascal).
+- [ ]  **v0.3 Daily driver:** PivOS is the author's daily system: memory measured on real
+  hardware, apps from the published `[pivos]` repository, all VM tests green, reinstall on
+  real hardware keeps `/home`, and every existing part reviewed (keep, improve or rework).
+- [ ]  **v0.4 Friends beta:** an ISO as a pre-release, tested on a few friends' PCs with
+  other hardware; keyboard, language and time zone chosen in the installer; Secure Boot
+  instructions; easy bug reports.
+- [ ]  **v1.0:** public release.
 
 ## Repository layout
 
