@@ -30,6 +30,9 @@ Test suites:
                                 dualboot
   pivos-test full               "all" plus the checks of the optional extensions; by hand
                                 before each milestone release (v0.3, v0.4, ...)
+  pivos-test published          fresh install using only the published [pivos] (no local
+                                build) on its own disk: the apps install from it, pacman -Syu,
+                                reboot, login and labwc (not part of "all")
 
 The regular suites check only the core app, pivos-settings: installed as a package, it
 starts, its autostart commands run. The other apps are optional extensions, tested in their
@@ -83,6 +86,8 @@ DISK = WORK / "disk.qcow2"
 SCRATCH_DISK = WORK / "scratch.qcow2"  # for suites that install nothing: DISK keeps the install
 SMALL_DISK = WORK / "small.qcow2"
 DUAL_DISK = WORK / "dualboot.qcow2"  # fake Windows + PivOS on one disk
+PUBLISHED_DISK = WORK / "published.qcow2"  # installed from the published [pivos] only
+PIVOS_URL = "https://github.com/pivanek/PivOS/releases/download/repo"  # as in build.sh
 OVMF_CODE = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
 OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
 
@@ -674,8 +679,9 @@ def check_none(results, name, script):
 
 
 # ---- working tree -> live system ----
-def sync_tree(results):
-    """Puts the working tree's installer and data into the running live system."""
+def sync_tree(results, published=False):
+    """Puts the working tree's installer and data into the running live system; the [pivos]
+    packages from the local build, or with published=True only from the published [pivos]."""
     tar = subprocess.run(
         ["tar", "-C", str(SRC), "--owner=0", "--group=0", "-czf", "-",
          "installer/pivos-install", "packages", "skel", "bin", "plymouth"],
@@ -691,8 +697,26 @@ def sync_tree(results):
       rm -rf /run/pivos-tree /run/pivos-tree.tgz""")
     if code != 0:
         raise TestError(f"syncing the working tree failed:\n{out}")
-    sync_pivos_repo(results)
-    results.info("installer, packages, skel and the [pivos] packages taken from the working trees")
+    if published:
+        use_published_pivos(results)
+        results.info("installer, packages and skel taken from the working tree, [pivos] from " + PIVOS_URL)
+    else:
+        sync_pivos_repo(results)
+        results.info("installer, packages, skel and the [pivos] packages taken from the working trees")
+
+
+def use_published_pivos(results):
+    """The live system knows [pivos] only from its published server: the ISO's copy is removed,
+    so the installer's pacstrap cannot take a package from it."""
+    code, out = guest(f"""set -e
+      rm -rf /usr/share/pivos/repo
+      sed -i '/^\\[pivos\\]/,/^\\s*$/d' /etc/pacman.conf
+      printf '\\n[pivos]\\nSigLevel = Optional TrustAll\\nServer = %s\\n' '{PIVOS_URL}' >> /etc/pacman.conf
+      pacman -Sy --noconfirm >/dev/null
+      pacman -Sl pivos""", timeout=300)
+    results.record(code == 0 and out.strip() != "", "the live system syncs the published [pivos]", out)
+    if code != 0 or not out.strip():
+        raise TestError("the published [pivos] cannot be used in the live system")
 
 
 def sync_pivos_repo(results):
@@ -1154,7 +1178,7 @@ def install_metrics(results, name, attempt, phases, log, elapsed):
             results.metric(f"{what.lower()}_mib", round(sum(sizes), 1), "MiB", transactions=len(sizes), **labels)
 
 
-def install(results, args, name, answers, iso, retry_answers=None, disk=DISK):
+def install(results, args, name, answers, iso, retry_answers=None, disk=DISK, published=False):
     """Boots the ISO, runs the installer on the test disk and powers off.
 
     After a mirror failure it runs again in the same live system with retry_answers
@@ -1162,7 +1186,13 @@ def install(results, args, name, answers, iso, retry_answers=None, disk=DISK):
     """
     boot(name, iso=iso, disk=disk)
     try:
-        if not args.no_sync:
+        if published:
+            # the working tree's installer, but never the local [pivos] build
+            if not args.no_sync:
+                sync_tree(results, published=True)
+            else:
+                use_published_pivos(results)
+        elif not args.no_sync:
             sync_tree(results)
         started = time.monotonic()
         for attempt in range(1, MIRROR_ATTEMPTS + 1):
@@ -1583,6 +1613,70 @@ def suite_dualboot(results, args):
         vm_stop()
 
 
+def published_packages():
+    """Package names of repo/sources.txt (everything [pivos] should publish)."""
+    names = []
+    for line in (SRC / "repo/sources.txt").read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            names.append(line.split()[0])
+    return names
+
+
+def suite_published(results, args):
+    """v0.3 criterion 6 in the VM: PivOS installs and updates with the published [pivos]
+    alone, as a user's machine would (no local app build anywhere)."""
+    results.section("install from the published [pivos], then pacman -Syu")
+    # on the host first: without a published [pivos] nothing below can work
+    db = subprocess.run(["curl", "-sfIL", "--max-time", "30", f"{PIVOS_URL}/pivos.db"],
+                        capture_output=True, text=True)
+    results.record(db.returncode == 0, "the published [pivos] database is reachable",
+                   f"curl exit code {db.returncode} for {PIVOS_URL}/pivos.db\n{db.stdout}{db.stderr}")
+    if db.returncode != 0:
+        raise TestError(f"no published [pivos] at {PIVOS_URL}")
+    iso = find_iso()
+    warn_if_iso_stale(iso, results)
+    new_boot_disk(PUBLISHED_DISK)
+    answers = ["vda", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"]
+    install(results, args, "published", answers, iso, disk=PUBLISHED_DISK, published=True,
+            retry_answers=["vda", "3", HOSTNAME, USER, PASSWORD, PASSWORD, *NO_LAYERS, "/dev/vda"])
+    boot("published-installed", disk=PUBLISHED_DISK)
+    try:
+        check(results, "pacman.conf keeps the published [pivos] for updates",
+              "sed -n '/^\\[pivos\\]/,/^\\[/ s/^Server = //p' /etc/pacman.conf", rf"^{re.escape(PIVOS_URL)}$")
+        check(results, "pacman databases sync, [pivos] included", "pacman -Sy --noconfirm >/dev/null && pacman -Sl pivos",
+              r"^pivos \S+ ")
+        listed = guest("pacman -Sl pivos")[1]
+        offered = {l.split()[1] for l in listed.splitlines() if len(l.split()) >= 3}
+        # the default apps (packages/pivos.txt) came from the published [pivos] with the install
+        for name in list_packages("pivos"):
+            check(results, f"{name} is installed from [pivos]", f"pacman -Sl pivos | awk '$2 == \"{name}\"'",
+                  r"\[installed")
+        # every app [pivos] should publish (repo/sources.txt) is there and installs
+        for name in published_packages():
+            if name not in offered:
+                results.record(False, f"{name} is published in [pivos]",
+                               f"repo/sources.txt lists {name}, the published [pivos] has:\n{listed}")
+                continue
+            results.record(True, f"{name} is published in [pivos]")
+            check(results, f"{name} installs from [pivos]",
+                  f"pacman -S --noconfirm --needed {name} >/dev/null && pacman -Q {name}", rf"^{re.escape(name)} ")
+        code, out = guest("pacman -Syu --noconfirm", timeout=1800)
+        results.record(code == 0, "pacman -Syu", out)
+        check_none(results, "nothing left to update", "pacman -Qu || true")
+        shutdown_guest()
+    finally:
+        vm_stop()
+    boot("published-updated", disk=PUBLISHED_DISK)
+    try:
+        boot_metrics(results, "published")
+        check(results, "kernel is linux-cachyos after the update", "uname -r", r"cachyos")
+        if graphical_login(results, "published"):
+            check_session(results, USER, "published")
+        shutdown_guest()
+    finally:
+        vm_stop()
+
+
 # ---- manual control ----
 def cmd_vm(args):
     if args.action == "start":
@@ -1611,7 +1705,7 @@ def cmd_vm(args):
 SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
           "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
           "layers": suite_layers, "dualboot": suite_dualboot, "ram": suite_ram,
-          "passwords": suite_passwords}
+          "passwords": suite_passwords, "published": suite_published}
 # "VM tests green" = this whole list in one run, 0 FAIL (ram and passwords are not part of it)
 ALL = ["static", "live", "refuse", "install", "reinstall", "keep-cache", "layers", "dualboot"]
 

@@ -166,6 +166,7 @@ tests/pivos-test layers      # reinstall of that disk with all optional layers
 tests/pivos-test dualboot    # install to a partition next to a fake Windows, which stays untouched
 tests/pivos-test all         # all of the above
 tests/pivos-test full        # all + the checks of the optional extensions (before each milestone)
+tests/pivos-test published   # install from the published [pivos] only, apps, pacman -Syu, reboot, login
 tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
 ```
 
@@ -185,7 +186,12 @@ The regular suites check only the core app, pivos-settings (installed as a packa
 starts, its autostart commands run). The other apps are optional extensions: they are
 tested in their own repositories in `../PivOS-Apps/`, and here by `full` (`all` plus the
 extension checks, run by hand before each milestone release) or by any suite with
-`--extensions`. An extension adds its checks to `EXTENSIONS` in `tests/pivos-test`. `passwords` installs the
+`--extensions`. An extension adds its checks to `EXTENSIONS` in `tests/pivos-test`.
+
+`published` is not part of `all`: it installs on its own disk (`out/test/published.qcow2`)
+with the published `[pivos]` alone (the ISO's copy is removed, nothing is built locally),
+checks that every app of `repo/sources.txt` is published and installs, runs `pacman -Syu`,
+reboots and logs in. It checks v0.3 criterion 6 in the VM instead of on a real PC. `passwords` installs the
 pivos-settings package from the local `[pivos]` build (`out/pivos-repo`).
 
 **VM tests green** means one `tests/pivos-test all` run on a fresh dev ISO built from the
@@ -195,7 +201,7 @@ and in `all` an ISO older than `build.sh` or the package lists is a FAIL too.
 
 The VM suites load the host: `static` can run any time, the short `live` and `refuse` when
 the host is idle, the long ones (`install`, `reinstall`, `keep-cache`, `layers`, `dualboot`,
-`all`) only when nothing else needs the machine.
+`all`, `full`, `published`) only when nothing else needs the machine.
 
 ## Disclaimer
 
