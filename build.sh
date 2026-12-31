@@ -172,4 +172,8 @@ fi
 mkarchiso -v -w "$WORK" -o "$OUT" "$BUILD"
 # give out/ to whoever ran sudo (otherwise it could only be deleted with sudo)
 chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$OUT"
-echo "Done: $(ls -t "$OUT"/pivos-*.iso | head -1)"
+newest=
+for iso in "$OUT"/pivos-*.iso; do
+  if [[ -z $newest || $iso -nt $newest ]]; then newest=$iso; fi
+done
+echo "Done: $newest"

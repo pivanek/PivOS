@@ -73,8 +73,11 @@ while read -r name gh _; do
   fi
   local_pkg=
   if [[ $MODE != --published ]]; then
-    local_pkg=$(ls -1 "$checkout"/out/repo/"$name"-*.pkg.tar.zst 2>/dev/null \
-                | grep -E "/$name-[^/-]+-[^/-]+-x86_64\.pkg\.tar\.zst$" | tail -1 || true)
+    # the last match in glob order (as ls sorts); not NAME-debug-* or another package's files
+    re="/$name-[^/-]+-[^/-]+-x86_64\.pkg\.tar\.zst$"
+    for f in "$checkout"/out/repo/"$name"-*.pkg.tar.zst; do
+      if [[ $f =~ $re ]]; then local_pkg=$f; fi
+    done
   fi
   if [[ -n $local_pkg ]]; then
     echo ">> $name: ${local_pkg##*/} (local build)"
