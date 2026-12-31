@@ -169,7 +169,17 @@ tests/pivos-test full        # all + the checks of the optional extensions (befo
 tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
 ```
 
-Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
+Results are in `out/test/`: `results.txt` (readable summary of the last run), `shots/*.png`,
+`logs/*.log`, and `runs/`, the record of every run for later analysis:
+
+- `runs/<date-time>-<suite>.jsonl`: a header (git commit, ISO name and date, QEMU version,
+  host, start, duration, totals), then one record per check (suite, name, pass / fail /
+  skip, duration, detail on failure), per suite, and metrics as numbers (RAM after login,
+  RSS per process, boot times, login time, install phases, download size, package count,
+  disk use).
+- `runs/<run>.notes.md`: a stub the run writes with what changed since the previous run of
+  the same suite (commits, ISO, newly failing and fixed checks). The session or person who
+  ran the tests completes its "Why" section; the header links it.
 
 The regular suites check only the core app, pivos-settings (installed as a package, it
 starts, its autostart commands run). The other apps are optional extensions: they are

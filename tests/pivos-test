@@ -51,7 +51,11 @@ Manual control of one VM (it keeps running between the commands):
 Add --watch to any suite (or to "vm start") to see the VM's screen in a window while the
 test drives it; it needs the QEMU GTK display (qemu-desktop). Do not type into the window.
 
-Results are in out/test/: results.txt, shots/*.png and logs/*.log.
+Results are in out/test/: results.txt (readable summary of the last run), shots/*.png,
+logs/*.log, and runs/<date-time>-<suite>.jsonl: every run as data for later analysis (a
+header with commit, ISO, QEMU and duration, one record per check, metrics as numbers). Next
+to it the run leaves <run>.notes.md, a stub with what changed since the previous run of the
+same suite; the session that ran the tests completes it (why something fails or got fixed).
 """
 
 import argparse
@@ -71,6 +75,7 @@ SRC = Path(__file__).resolve().parent.parent  # PivOS repo
 WORK = SRC / "out/test"
 SHOTS = WORK / "shots"
 LOGS = WORK / "logs"
+RUNS = WORK / "runs"  # one JSONL file per run, kept for analysis
 # sockets and pid file of the running VM; a unix socket path has at most 107 bytes,
 # so not in the repo, whose path can be long
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "pivos-test"
@@ -105,15 +110,77 @@ class TestError(Exception):
 
 
 # ---- results ----
+def host_output(*cmd):
+    """First line of a host command's output, None when it fails."""
+    try:
+        run = subprocess.run(cmd, cwd=SRC, capture_output=True, text=True, timeout=30)
+    except OSError:
+        return None
+    return run.stdout.strip() if run.returncode == 0 else None
+
+
+def newest_iso():
+    isos = sorted((SRC / "out").glob("pivos-dev-*.iso"), key=lambda p: p.stat().st_mtime)
+    return isos[-1] if isos else None
+
+
 class Results:
-    def __init__(self, strict=False):
+    """The readable results.txt and the same run as records in runs/<run>.jsonl."""
+
+    def __init__(self, command, strict=False, options=None):
         self.lines = []
         self.failed = 0
         self.passed = 0
+        self.skipped = 0
         self.strict = strict  # a run that decides "green" (all): a stale ISO is a failure
+        self.command = command
+        self.suite = None
+        self.records = []
+        self.started = time.time()
+        self.mark = time.monotonic()  # a check's duration counts from the record before it
+        self.run = time.strftime("%Y-%m-%d-%H%M%S", time.localtime(self.started)) + f"-{command}"
+        self.header = self.make_header(options or {})
+        h = self.header
+        self.line(f"run {self.run}: commit {h['git']['commit'] or '?'}{' (dirty)' if h['git']['dirty'] else ''}"
+                  f", ISO {h['iso']['name'] if h['iso'] else '-'}")
+
+    def make_header(self, options):
+        iso = newest_iso()
+        status = host_output("git", "status", "--porcelain", "--untracked-files=no")
+        meminfo = Path("/proc/meminfo").read_text()
+        mem = re.search(r"MemTotal: +(\d+)", meminfo)
+        return {
+            "type": "header", "run": self.run, "command": self.command, "options": options,
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(self.started)),
+            "duration_s": None,
+            "git": {"commit": host_output("git", "rev-parse", "HEAD"),
+                    "branch": host_output("git", "rev-parse", "--abbrev-ref", "HEAD"),
+                    "dirty": bool(status), "changed": status.splitlines() if status else []},
+            "iso": iso and {"name": iso.name, "size_mib": iso.stat().st_size // 1024**2,
+                            "date": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(iso.stat().st_mtime))},
+            "qemu": (host_output("qemu-system-x86_64", "--version") or "").split("\n")[0] or None,
+            "host": {"kernel": os.uname().release, "cpus": os.cpu_count(),
+                     "mem_mib": int(mem.group(1)) // 1024 if mem else None},
+            "vm": {"ram_mib": VM_RAM_MIB, "cpus": VM_CPUS, "disk": DISK_SIZE},
+            "notes": f"{self.run}.notes.md",
+        }
+
+    def add(self, kind, **fields):
+        self.records.append({"type": kind, "suite": self.suite, **fields})
+
+    def begin_suite(self, name):
+        self.suite = name
+        self.suite_start = (time.monotonic(), self.passed, self.failed, self.skipped)
+
+    def end_suite(self, stopped=None):
+        t, passed, failed, skipped = self.suite_start
+        self.add("suite", name=self.suite, duration_s=round(time.monotonic() - t, 1),
+                 passed=self.passed - passed, failed=self.failed - failed,
+                 skipped=self.skipped - skipped, stopped=stopped)
 
     def section(self, title):
         self.line(f"\n== {title}")
+        self.mark = time.monotonic()
 
     def record(self, ok, name, detail=""):
         if ok:
@@ -124,9 +191,26 @@ class Results:
         if detail and not ok:
             text += "\n" + "\n".join(f"        {l}" for l in detail.strip().splitlines()[-15:])
         self.line(text)
+        now = time.monotonic()
+        self.add("check", name=name, status="pass" if ok else "fail", duration_s=round(now - self.mark, 1),
+                 **({"detail": detail.strip()[-4000:]} if detail and not ok else {}))
+        self.mark = now
+
+    def skip(self, name, reason):
+        """A check that does not apply here (not one that could not run: that is a FAIL)."""
+        self.skipped += 1
+        self.line(f"  skip  {name} ({reason})")
+        self.add("check", name=name, status="skip", duration_s=0, detail=reason)
+
+    def metric(self, name, value, unit, **labels):
+        """A number for the analysis (also shown as an info line)."""
+        if value is None:
+            return
+        self.add("metric", name=name, value=value, unit=unit, **labels)
 
     def info(self, text):
         self.line(f"  info  {text}")
+        self.add("info", text=text)
 
     def line(self, text):
         print(text, flush=True)
@@ -134,7 +218,63 @@ class Results:
 
     def save(self):
         WORK.mkdir(parents=True, exist_ok=True)
+        RUNS.mkdir(parents=True, exist_ok=True)
+        self.header.update(duration_s=round(time.time() - self.started, 1),
+                           passed=self.passed, failed=self.failed, skipped=self.skipped)
+        path = RUNS / f"{self.run}.jsonl"
+        notes = RUNS / self.header["notes"]
+        previous = self.previous_run()
+        if not notes.exists():
+            notes.write_text(self.notes_stub(previous))
+        self.line(f"Run data: {path}\nRun notes (complete them): {notes}")
         (WORK / "results.txt").write_text("\n".join(self.lines) + "\n")
+        with open(path, "w") as f:
+            for record in [self.header, *self.records]:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def previous_run(self):
+        """Header and checks of the last earlier run of the same command, or None."""
+        runs = sorted(p for p in RUNS.glob(f"*-{self.command}.jsonl")
+                      if p.name < f"{self.run}.jsonl" and re.fullmatch(
+                          rf"\d{{4}}-\d\d-\d\d-\d{{6}}-{re.escape(self.command)}\.jsonl", p.name))
+        if not runs:
+            return None
+        records = [json.loads(l) for l in runs[-1].read_text().splitlines() if l.strip()]
+        return {"file": runs[-1].name, "header": records[0],
+                "checks": {(r["suite"], r["name"]): r["status"] for r in records if r["type"] == "check"}}
+
+    def notes_stub(self, previous):
+        h = self.header
+        now = {(r["suite"], r["name"]): r["status"] for r in self.records if r["type"] == "check"}
+        out = [f"# Test run {self.run}", "",
+               f"- suite: {self.command}, {self.passed} passed, {self.failed} failed, {self.skipped} skipped, "
+               f"{h['duration_s'] / 60:.0f} min",
+               f"- commit: {h['git']['commit']} ({h['git']['branch']}){' with uncommitted changes' if h['git']['dirty'] else ''}",
+               f"- ISO: {h['iso']['name'] + ', built ' + h['iso']['date'] if h['iso'] else '-'}", ""]
+        if previous is None:
+            out += ["No earlier run of this suite in runs/.", ""]
+        else:
+            ph = previous["header"]
+            out += [f"## Since the previous run ({previous['file']})", ""]
+            if ph["git"]["commit"] and h["git"]["commit"] and ph["git"]["commit"] != h["git"]["commit"]:
+                log = host_output("git", "log", "--oneline", "-30", f"{ph['git']['commit']}..{h['git']['commit']}")
+                out += ["Commits:", "", *(f"- {l}" for l in (log or "(cannot list them)").splitlines()), ""]
+            else:
+                out += ["Commits: none.", ""]
+            old_iso = ph["iso"] and ph["iso"]["name"] + " " + ph["iso"]["date"]
+            new_iso = h["iso"] and h["iso"]["name"] + " " + h["iso"]["date"]
+            out += [f"ISO: {'same' if old_iso == new_iso else f'{old_iso} -> {new_iso}'}", ""]
+            before = previous["checks"]
+            newly = [k for k, v in now.items() if v == "fail" and before.get(k) != "fail"]
+            fixed = [k for k, v in now.items() if v == "pass" and before.get(k) == "fail"]
+            gone = [k for k, v in before.items() if v == "fail" and k not in now]
+            for title, keys in (("Newly failing", newly), ("Fixed", fixed), ("Failed before, not run now", gone)):
+                out += [f"{title}:", ""]
+                out += [f"- {suite}: {name}{' (new check)' if title == 'Newly failing' and (suite, name) not in before else ''}"
+                        for suite, name in keys] or ["- none"]
+                out += [""]
+        out += ["## Why", "", "(The session that ran the tests: what caused the new failures and the fixes.)", ""]
+        return "\n".join(out)
 
 
 # ---- QMP and guest agent ----
@@ -478,6 +618,55 @@ def check(results, name, script, expect=None):
     return ok
 
 
+def seconds(text):
+    """A systemd time span ("1min 2.345s", "812ms") in seconds."""
+    units = {"min": 60, "ms": 0.001, "us": 0.000001, "s": 1, "h": 3600}
+    total = 0.0
+    for value, unit in re.findall(r"(\d+(?:\.\d+)?)(min|ms|us|s|h)\b", text):
+        total += float(value) * units[unit]
+    return round(total, 3)
+
+
+def boot_metrics(results, label):
+    """systemd-analyze time once the boot has finished (firmware, loader, kernel, initrd, userspace)."""
+    if not wait_until("systemd-analyze time >/dev/null 2>&1", 120):
+        results.info(f"{label}: systemd-analyze reports the boot as not finished")
+        return
+    # "Startup finished in 3.1s (firmware) + 1min 2.5s (userspace) = 1min 5.6s"
+    first = guest("systemd-analyze time")[1].split("\n")[0]
+    parts, _, total = first.partition(" in ")[2].partition(" = ")
+    for chunk in parts.split(" + "):
+        m = re.fullmatch(r"(.+) \((\w+)\)", chunk.strip())
+        if m:
+            results.metric("boot_s", seconds(m.group(1)), "s", part=m.group(2), label=label)
+    if total:
+        results.metric("boot_s", seconds(total), "s", part="total", label=label)
+
+
+def system_metrics(results, label):
+    """Sizes of an installed system: packages, disk, cache."""
+    def number(script):
+        out = guest(script)[1].strip()
+        return int(out) if out.isdigit() else None
+    results.metric("packages", number("pacman -Qq | wc -l"), "count", label=label)
+    results.metric("packages_explicit", number("pacman -Qqe | wc -l"), "count", label=label)
+    results.metric("root_used_mib", number("df -BM --output=used / | tail -1 | tr -dc 0-9"), "MiB", label=label)
+    results.metric("pkg_cache_mib", number("du -sm /var/cache/pacman/pkg | cut -f1"), "MiB", label=label)
+
+
+def ram_metrics(results, label):
+    """RAM used and RSS per process name, the way the README measures it."""
+    used = guest("free -m | awk '/^Mem:/ {print $3}'")[1].strip()
+    results.metric("ram_used_mib", int(used) if used.isdigit() else None, "MiB", label=label)
+    code, out = guest("ps -eo rss=,comm= | awk '{rss[$2] += $1} END {for (p in rss) print rss[p], p}' "
+                      "| sort -rn | head -30")
+    for line in out.splitlines():
+        kib, _, name = line.strip().partition(" ")
+        if kib.isdigit():
+            results.metric("rss_mib", round(int(kib) / 1024, 1), "MiB", process=name, label=label)
+    return used
+
+
 def check_none(results, name, script):
     """A guest command must print nothing (listings of things that should not exist)."""
     code, out = guest(script)
@@ -512,7 +701,9 @@ def sync_pivos_repo(results):
     build = subprocess.run([str(SRC / "tools/pivos-repo.sh"), "--build"], capture_output=True, text=True)
     if build.returncode != 0:
         raise TestError(f"making the [pivos] repository failed:\n{(build.stdout + build.stderr)[-3000:]}")
-    results.info("[pivos]: " + ", ".join(l[3:] for l in build.stdout.splitlines() if l.startswith(">> ")))
+    used = [l[3:] for l in build.stdout.splitlines() if l.startswith(">> ")]
+    results.info("[pivos]: " + ", ".join(used))
+    results.add("pivos_packages", packages=used)
     repo = SRC / "out/pivos-repo"
     guest("rm -rf /usr/share/pivos/repo && mkdir -p /usr/share/pivos/repo")
     for f in sorted(repo.iterdir()):
@@ -531,8 +722,10 @@ def sync_pivos_repo(results):
         raise TestError(f"installing the [pivos] packages in the live system failed:\n{out}")
 
 
-def run_installer(answers, log_name, timeout):
-    """Runs pivos-install on a pty with typed-ahead answers; returns (exit code, log)."""
+def run_installer(answers, log_name, timeout, phases=None):
+    """Runs pivos-install on a pty with typed-ahead answers; returns (exit code, log).
+    phases, if given, gets (">> " line of the installer, seconds since the start) as they
+    appear, polled every 10 s."""
     guest_write("/run/pivos-answers", ("\n".join(answers) + "\n").encode())
     # started in the background: an install takes longer than one agent call should block;
     # script gives it a terminal, like a user has (read -s, pacman progress)
@@ -546,9 +739,17 @@ def run_installer(answers, log_name, timeout):
     deadline = time.monotonic() + timeout
     log_path = LOGS / f"{log_name}.log"
     LOGS.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
     while time.monotonic() < deadline:
         time.sleep(1 if timeout < 120 else 10)
-        code, rc = guest("cat /run/pivos-install.rc 2>/dev/null || true")
+        if phases is not None:
+            code, out = guest("cat /run/pivos-install.rc 2>/dev/null; echo ==; "
+                              "grep -ao $'>> [^\r]*' /run/pivos-install.log 2>/dev/null || true")
+            rc, _, seen = out.partition("==\n")
+            for line in seen.splitlines()[len(phases):]:
+                phases.append((line[3:].strip(), round(time.monotonic() - started)))
+        else:
+            code, rc = guest("cat /run/pivos-install.rc 2>/dev/null || true")
         if rc.strip():
             log = guest("cat /run/pivos-install.log")[1]
             log_path.write_text(log)
@@ -572,8 +773,7 @@ def check_session(results, user, label):
     check_none(results, f"{label}: no failed units", "systemctl --failed --no-legend --plain")
     check_settings(results, user, label)
     time.sleep(20)  # let startup settle before measuring RAM
-    results.info(f"{label}: RAM used {guest('''free -m | awk '/^Mem:/ {print $3}' ''')[1].strip()} MB "
-                 f"(of {VM_RAM_MIB} MiB VM)")
+    results.info(f"{label}: RAM used {ram_metrics(results, label)} MB (of {VM_RAM_MIB} MiB VM)")
 
 
 def theme_checks(results, user, label, env):
@@ -785,7 +985,10 @@ def graphical_login(results, label):
     screenshot(f"{label}-greeter-password")
     type_text(PASSWORD)
     press("ret")
+    started = time.monotonic()
     ok = wait_until(f"pgrep -u {USER} -x labwc", LOGIN_TIMEOUT)
+    if ok:
+        results.metric("login_to_labwc_s", round(time.monotonic() - started, 1), "s", label=label)
     results.record(ok, f"{label}: password on the login screen starts labwc",
                    guest("journalctl -b -u greetd --no-pager | tail -20")[1])
     time.sleep(5)
@@ -794,6 +997,8 @@ def graphical_login(results, label):
 
 
 def check_installed(results, label):
+    boot_metrics(results, label)
+    system_metrics(results, label)
     check(results, "kernel is linux-cachyos", "uname -r", r"cachyos")
     check(results, "root is btrfs subvolume @", "findmnt -no FSTYPE,OPTIONS /", r"^btrfs .*subvol=/@(,|$)")
     for mnt, sv in (("/home", "@home"), ("/var/log", "@log"), ("/var/cache/pacman/pkg", "@pkg"),
@@ -877,6 +1082,7 @@ def suite_live(results, args):
     try:
         check(results, "booted from the live ISO", "test -d /run/archiso")
         check(results, "booted in UEFI mode", "test -d /sys/firmware/efi/efivars")
+        boot_metrics(results, "live")
         ok = wait_until("pgrep -u live -x labwc", LOGIN_TIMEOUT)
         results.record(ok, "autologin starts labwc", guest("systemctl status getty@tty1 --no-pager")[1])
         if ok:
@@ -935,6 +1141,19 @@ def mirror_failure(log):
     return "failed to retrieve some files" in log and "failed retrieving file" in log
 
 
+def install_metrics(results, name, attempt, phases, log, elapsed):
+    """Durations of the installer's phases (10 s resolution) and pacman's download sizes."""
+    labels = {"label": name, "attempt": attempt}
+    for (phase, start), nxt in zip(phases, [p[1] for p in phases[1:]] + [round(elapsed)]):
+        results.metric("install_phase_s", nxt - start, "s", phase=phase, **labels)
+    results.metric("install_s", round(elapsed), "s", **labels)
+    factor = {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
+    for what in ("Download", "Installed"):
+        sizes = [float(v) * factor[u] for v, u in re.findall(rf"Total {what} Size: +([\d.]+) (KiB|MiB|GiB)", log)]
+        if sizes:
+            results.metric(f"{what.lower()}_mib", round(sum(sizes), 1), "MiB", transactions=len(sizes), **labels)
+
+
 def install(results, args, name, answers, iso, retry_answers=None, disk=DISK):
     """Boots the ISO, runs the installer on the test disk and powers off.
 
@@ -947,8 +1166,10 @@ def install(results, args, name, answers, iso, retry_answers=None, disk=DISK):
             sync_tree(results)
         started = time.monotonic()
         for attempt in range(1, MIRROR_ATTEMPTS + 1):
+            phases = []
             code, log = run_installer(answers, name if attempt == 1 else f"{name}-try{attempt}",
-                                      INSTALL_TIMEOUT)
+                                      INSTALL_TIMEOUT, phases)
+            install_metrics(results, name, attempt, phases, log, time.monotonic() - started)
             if code == 0 or not mirror_failure(log) or attempt == MIRROR_ATTEMPTS:
                 break
             results.info(f"attempt {attempt}: package download failed on the mirrors, not a PivOS "
@@ -1013,6 +1234,9 @@ def ram_sample(results, report, title):
     in_ram = re.search(r"in RAM \(total - free\) +(\d+)", out)
     results.info(f"{title}: guest used {used.group(1) if used else '?'} MB, "
                  f"used + cache {in_ram.group(1) if in_ram else '?'} MB, QEMU on the host {host_rss_mb()} MB")
+    results.metric("ram_used_mib", used and int(used.group(1)), "MiB", label=title)
+    results.metric("ram_in_ram_mib", in_ram and int(in_ram.group(1)), "MiB", label=title)
+    results.metric("qemu_rss_mib", host_rss_mb(), "MiB", label=title)
     report.append(f"===== {title} =====\nQEMU process on the host (VmRSS): {host_rss_mb()} MB\n{out}")
 
 
@@ -1424,25 +1648,38 @@ def main():
         print(f"ERROR: {err}", file=sys.stderr)
         return 2
 
-    results = Results(strict=args.command in ("all", "full"))
+    results = Results(args.command, strict=args.command in ("all", "full"),
+                      options={"no_sync": args.no_sync, "extensions": EXTENSIONS_ON, "watch": WATCH})
     if EXTENSIONS_ON:
         results.info("extension checks: " + ", ".join(ext["name"] for ext in EXTENSIONS))
-    for name in ALL if args.command in ("all", "full") else [args.command]:
-        try:
-            if name == "static":
-                suite_static(results)
-            else:
-                SUITES[name](results, args)
-        except TestError as err:
-            results.record(False, f"{name}: stopped", str(err))
-            break
-        except (OSError, ValueError, subprocess.CalledProcessError) as err:
-            # an unexpected error: say where it came from
-            import traceback
-            results.record(False, f"{name}: stopped", f"{err}\n{traceback.format_exc(limit=-4)}")
-            break
-    results.line(f"\n{results.passed} passed, {results.failed} failed. Details: {WORK}")
-    results.save()
+    try:
+        for name in ALL if args.command in ("all", "full") else [args.command]:
+            results.begin_suite(name)
+            stopped = None
+            try:
+                if name == "static":
+                    suite_static(results)
+                else:
+                    SUITES[name](results, args)
+            except TestError as err:
+                results.record(False, f"{name}: stopped", str(err))
+                stopped = str(err)
+            except (OSError, ValueError, subprocess.CalledProcessError) as err:
+                # an unexpected error: say where it came from
+                import traceback
+                results.record(False, f"{name}: stopped", f"{err}\n{traceback.format_exc(limit=-4)}")
+                stopped = str(err)
+            except KeyboardInterrupt:
+                results.record(False, f"{name}: stopped", "interrupted (Ctrl+C)")
+                results.end_suite("interrupted")
+                break
+            results.end_suite(stopped)
+            if stopped:
+                break
+    finally:
+        results.line(f"\n{results.passed} passed, {results.failed} failed, {results.skipped} skipped. "
+                     f"Details: {WORK}")
+        results.save()
     return 1 if results.failed else 0
 
 
