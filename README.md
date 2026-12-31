@@ -99,8 +99,9 @@ packages/      package lists, one package per line (# starts a comment)
 You need a CachyOS host with `archiso` (the build needs the [cachyos] repository) and
 `shellcheck` (`tests/pivos-test static` fails without it), and a UEFI virtual machine for
 testing (QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough). Until the `[pivos]` repository
-is published, also a local build of it: clone pivos-settings next to PivOS and run its
-`tools/build-repo.sh` (needs Rust: `sudo pacman -S rustup && rustup default stable`).
+is published, also a local build of it: clone the apps of `repo/sources.txt` into
+`../PivOS-Apps/` and run `tools/pivos-repo.sh --build` (needs Rust: `sudo pacman -S rustup
+&& rustup default stable`). The tests run it themselves.
 
 ```
 sudo ./build.sh            # final ISO in out/ (xz compression, smaller, slower)
@@ -168,6 +169,11 @@ tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, ke
 ```
 
 Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
+
+The regular suites check only the core app, pivos-settings (installed as a package, it
+starts, its autostart commands run). The other apps are optional extensions: they are
+tested in their own repositories in `../PivOS-Apps/`. `passwords` installs the
+pivos-settings package from the local `[pivos]` build (`out/pivos-repo`).
 
 **VM tests green** means one `tests/pivos-test all` run on a fresh dev ISO built from the
 current `dev` branch, with 0 FAIL. `ram` and `passwords` are not part of it. A check that

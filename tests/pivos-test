@@ -24,9 +24,14 @@ Test suites:
   pivos-test ram                RAM of the disk from "install": login screen, idle desktop,
                                 caches dropped; breakdown in out/test/ram.txt
   pivos-test passwords          optional Passwords (oo7) of pivos-settings on the disk from
-                                "install": install, unlock at login, CLI, remove
+                                "install": install, unlock at login, CLI, remove (uses the
+                                pivos-settings package from out/pivos-repo)
   pivos-test all                static, live, refuse, install, reinstall, keep-cache, layers,
                                 dualboot
+
+The regular suites check only the core app, pivos-settings: installed as a package, it
+starts, its autostart commands run. The other apps are optional extensions, tested in their
+own repositories (../PivOS-Apps) and here only by the extension checks.
 
 "VM tests green" = one "pivos-test all" run on a fresh dev ISO built from the current dev
 branch, 0 FAIL. A check that cannot run because a tool is missing (shellcheck, ...) is a
@@ -60,8 +65,6 @@ import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent  # PivOS repo
-# the pivos-settings repository, its packages make the [pivos] repository
-PIVOS_SETTINGS = Path(os.environ.get("PIVOS_SETTINGS_SRC", SRC.parent / "pivos-settings")).resolve()
 WORK = SRC / "out/test"
 SHOTS = WORK / "shots"
 LOGS = WORK / "logs"
@@ -91,6 +94,7 @@ LOGIN_TIMEOUT = 90
 MIRROR_ATTEMPTS = 3  # the CachyOS mirrors often reset connections during a big download
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/bin"
 WATCH = False  # --watch: show the VM's screen in a window (needs qemu-ui-gtk from qemu-desktop)
+EXTENSIONS_ON = False  # also run the checks of the optional extensions (see EXTENSIONS)
 
 
 class TestError(Exception):
@@ -570,11 +574,10 @@ def check_session(results, user, label):
 
 
 def theme_checks(results, user, label, env):
-    """Appearance: theme ensure at the first login, a light palette applied and reverted."""
+    """Appearance: a light palette and an imported one applied, then reverted."""
+    if user == "live":  # the live ISO's skel comes from the ISO, not the working tree
+        return
     home = f"/home/{user}"
-    check(results, f"{label}: first login set up the theme (theme ensure)",
-          f"cat {home}/.config/pivos/theme/background; grep -c '<name>PivOS</name>' {home}/.config/labwc/rc.xml",
-          r"(?s)^#0D1117\s+1\s*$")
     session = (f"{env} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {user})/bus "
                f"LABWC_PID=$(pgrep -u {user} -x labwc)")
     check(results, f"{label}: theme apply PivOS Light", f"{session} pivos-settings theme apply 'PivOS Light'",
@@ -635,12 +638,24 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings lists packages", f"{env} pivos-settings packages",
           r"(?ms)^package +labwc .*Part of the system$.*^unused +xclip .*^cache +\d+ packages")
     guest("pacman -D --asexplicit xclip")
-    shot_checks(results, user, label, env)
+    if user != "live":  # the live ISO's skel comes from the ISO, not the working tree
+        # autostart: "theme ensure" writes the default theme at the first login
+        home = f"/home/{user}"
+        check(results, f"{label}: first login set up the theme (theme ensure)",
+              f"cat {home}/.config/pivos/theme/background; grep -c '<name>PivOS</name>' {home}/.config/labwc/rc.xml",
+              r"(?s)^#0D1117\s+1\s*$")
     # labwc read environment.d at login (put there before it, see check_installed):
     # the Keyboard and Language pages write their settings there
-    if user != "live":  # the live ISO's skel comes from the ISO, not the working tree
-        default_apps_checks(results, user, label, env)
-        theme_checks(results, user, label, env)
+    test_env = f"/home/{user}/.config/labwc/environment.d/50-pivos-test.env"
+    if guest(f"test -f {test_env}")[0] == 0:  # only the installed system sets it up
+        check(results, f"{label}: labwc passes environment.d to its programs",
+              f"tr '\\0' '\\n' < /proc/$(pgrep -u {user} -x waybar | head -1)/environ",
+              r"(?m)^PIVOS_TEST_ENV=1$")
+        guest(f"rm -f {test_env}")
+    if EXTENSIONS_ON:
+        for ext in EXTENSIONS:
+            if ext.get("session"):
+                ext["session"](results, user, label, env)
 
 
 def shot_checks(results, user, label, env):
@@ -721,6 +736,8 @@ def shot_checks(results, user, label, env):
 
 def default_apps_checks(results, user, label, env):
     """Default Apps: the skel's terminal list, a browser saved for all its types."""
+    if user == "live":  # the live ISO's skel comes from the ISO, not the working tree
+        return
     check(results, f"{label}: default terminal is foot (xdg-terminals.list)",
           f"{env} pivos-settings defaults list", r"(?m)^terminal +foot\.desktop ")
     check(results, f"{label}: Super+Enter starts the default terminal",
@@ -731,12 +748,22 @@ def default_apps_checks(results, user, label, env):
           # GIO also lists it under [Added Associations]; count only the defaults
           f"sed -n '/^\\[Default Applications\\]/,/^\\[A/p' /home/{user}/.config/mimeapps.list "
           "| grep -c '=firefox.desktop'", r"^4\s*$")
-    test_env = f"/home/{user}/.config/labwc/environment.d/50-pivos-test.env"
-    if guest(f"test -f {test_env}")[0] == 0:  # only the installed system sets it up
-        check(results, f"{label}: labwc passes environment.d to its programs",
-              f"tr '\\0' '\\n' < /proc/$(pgrep -u {user} -x waybar | head -1)/environ",
-              r"(?m)^PIVOS_TEST_ENV=1$")
-        guest(f"rm -f {test_env}")
+
+
+def shot_installed(results):
+    check(results, "pivos-shot is installed as a package", "pacman -Q pivos-shot", r"^pivos-shot \d")
+
+
+# ---- optional extensions ----
+# Apps other than pivos-settings are optional extensions: tested in their own repositories,
+# and here only by the suite "full" (or any suite with --extensions). An extension adds its
+# checks here: "installed"(results) runs with the checks of an installed system, "session"
+# (results, user, label, env) inside a logged-in labwc session (user "live" on the ISO).
+EXTENSIONS = [
+    {"name": "pivos-shot", "installed": shot_installed, "session": shot_checks},
+    {"name": "pivos-settings Default Apps", "session": default_apps_checks},
+    {"name": "pivos-settings Appearance (theme apply/import)", "session": theme_checks},
+]
 
 
 def graphical_login(results, label):
@@ -790,7 +817,10 @@ def check_installed(results, label):
     check(results, "multilib is enabled", "pacman-conf --repo-list", r"^multilib$")
     check(results, "pacman databases sync", "pacman -Sy --noconfirm >/dev/null && pacman -Q linux-cachyos")
     check(results, "pivos-settings is installed as a package", "pacman -Q pivos-settings", r"^pivos-settings \d")
-    check(results, "pivos-shot is installed as a package", "pacman -Q pivos-shot", r"^pivos-shot \d")
+    if EXTENSIONS_ON:
+        for ext in EXTENSIONS:
+            if ext.get("installed"):
+                ext["installed"](results)
     check_none(results, "pacman.conf has no link to the ISO's [pivos] copy",
                "grep -n 'file:///usr/share/pivos/repo' /etc/pacman.conf || true")
     check(results, "chwd installed the qemu profile", "chwd --list-installed", r"qemu")
@@ -831,12 +861,7 @@ def suite_static(results):
         results.record(False, "shellcheck is installed", "shellcheck is missing: sudo pacman -S shellcheck")
     run = subprocess.run(["tools/check_packages.sh"], cwd=SRC, capture_output=True, text=True)
     results.record(run.returncode == 0, "package lists", run.stdout + run.stderr)
-    if shutil.which("cargo") and (PIVOS_SETTINGS / "Cargo.toml").exists():
-        run = subprocess.run(["cargo", "test", "--locked", "--manifest-path", str(PIVOS_SETTINGS / "Cargo.toml")],
-                             capture_output=True, text=True)
-        results.record(run.returncode == 0, "pivos-settings unit tests", run.stdout + run.stderr)
-    else:
-        results.info(f"cargo or the pivos-settings checkout ({PIVOS_SETTINGS}) is missing, its tests skipped")
+    # the apps' own unit tests run in their repositories (../PivOS-Apps), not here
 
 
 def suite_live(results, args):
@@ -1029,15 +1054,19 @@ def suite_ram(results, args):
 def suite_passwords(results, args):
     """Optional Passwords component (oo7) of pivos-settings, on the disk from "install":
     the install script of the PivOS Apps page, unlocking at login, the passwords CLI, and
-    the remove script. Uses a local build of the pivos-settings checkout, put in
-    /usr/local/bin for this test only."""
+    the remove script. Installs the pivos-settings package of the local [pivos] build
+    (tools/pivos-repo.sh --build, from ../PivOS-Apps), as the other suites do."""
     results.section("Passwords (oo7)")
     need_installed_disk()
-    build = subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
-                            str(PIVOS_SETTINGS / "Cargo.toml")], capture_output=True, text=True)
+    build = subprocess.run([str(SRC / "tools/pivos-repo.sh"), "--build"], capture_output=True, text=True)
     if build.returncode != 0:
-        raise TestError(f"building pivos-settings failed:\n{build.stderr[-3000:]}")
-    binary = (PIVOS_SETTINGS / "target/release/pivos-settings").read_bytes()
+        raise TestError(f"making the [pivos] repository failed:\n{(build.stdout + build.stderr)[-3000:]}")
+    package = sorted(p for p in (SRC / "out/pivos-repo").glob("pivos-settings-*.pkg.tar.zst")
+                     if re.fullmatch(r"pivos-settings-[^-]+-[^-]+-x86_64\.pkg\.tar\.zst", p.name))
+    if not package:
+        raise TestError("out/pivos-repo has no pivos-settings package")
+    package = package[-1]
+    results.info(f"pivos-settings: {package.name}")
     env = (f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) "
            f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus WAYLAND_DISPLAY=wayland-0")
     # the scripts run sudo in a terminal; here pacman's question gets "y" and sudo no password
@@ -1045,8 +1074,6 @@ def suite_passwords(results, args):
 
     def login(name):
         boot(name)
-        guest_write("/usr/local/bin/pivos-settings", binary)
-        guest("chmod 755 /usr/local/bin/pivos-settings")
         if not graphical_login(results, name):
             raise TestError("login failed")
         time.sleep(5)
@@ -1055,6 +1082,19 @@ def suite_passwords(results, args):
         return guest(f"echo '{USER} ALL=(ALL) NOPASSWD: ALL' > {sudoers} && chmod 440 {sudoers} && "
                      f"{env} pivos-settings passwords script {which} > /tmp/pw-{which}.sh && "
                      f"cd /home/{USER} && yes | {env} bash /tmp/pw-{which}.sh; rm -f {sudoers}", timeout=600)
+
+    boot("passwords-package")
+    try:
+        # a binary in /usr/local/bin (older runs of this suite) would hide the package
+        guest_write(f"/tmp/{package.name}", package.read_bytes())
+        code, out = guest(f"rm -f /usr/local/bin/pivos-settings && "
+                          f"pacman -U --noconfirm /tmp/{package.name} && rm -f /tmp/{package.name}", timeout=300)
+        results.record(code == 0, "the local pivos-settings package installs", out)
+        if code != 0:
+            raise TestError("installing the pivos-settings package failed")
+        shutdown_guest()
+    finally:
+        vm_stop()
 
     login("passwords-before")
     try:
@@ -1115,7 +1155,7 @@ def suite_passwords(results, args):
         vm_stop()
 
         login("passwords-after")  # the login works again without the module
-        guest(f"rm -rf /home/{USER}/.local/share/keyrings /usr/local/bin/pivos-settings")
+        guest(f"rm -rf /home/{USER}/.local/share/keyrings")
         shutdown_guest()
     finally:
         vm_stop()
