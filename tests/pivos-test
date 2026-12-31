@@ -25,7 +25,12 @@ Test suites:
                                 caches dropped; breakdown in out/test/ram.txt
   pivos-test passwords          optional Passwords (oo7) of pivos-settings on the disk from
                                 "install": install, unlock at login, CLI, remove
-  pivos-test all                static, live, refuse, install, reinstall, layers, dualboot
+  pivos-test all                static, live, refuse, install, reinstall, keep-cache, layers,
+                                dualboot
+
+"VM tests green" = one "pivos-test all" run on a fresh dev ISO built from the current dev
+branch, 0 FAIL. A check that cannot run because a tool is missing (shellcheck, ...) is a
+FAIL, and in "all" so is an ISO older than the files baked into it.
 
 Manual control of one VM (it keeps running between the commands):
   pivos-test vm start [--iso] [--blank]    boot the test disk, or the ISO with --iso
@@ -94,10 +99,11 @@ class TestError(Exception):
 
 # ---- results ----
 class Results:
-    def __init__(self):
+    def __init__(self, strict=False):
         self.lines = []
         self.failed = 0
         self.passed = 0
+        self.strict = strict  # a run that decides "green" (all): a stale ISO is a failure
 
     def section(self, title):
         self.line(f"\n== {title}")
@@ -304,9 +310,13 @@ def warn_if_iso_stale(iso, results):
     """Files baked into the ISO that the hot sync cannot replace."""
     baked = ["build.sh", "packages/desktop.txt", "packages/pivos.txt", "packages/live.txt", "packages/vm-guest.txt"]
     newer = [f for f in baked if (SRC / f).stat().st_mtime > iso.stat().st_mtime]
-    if newer:
-        results.info(f"ISO {iso.name} is older than {', '.join(newer)}: "
-                     "these changes are NOT tested without a new build")
+    message = (f"ISO {iso.name} is older than {', '.join(newer)}: "
+               "these changes are NOT tested without a new build")
+    if results.strict and not getattr(results, "iso_checked", False):
+        results.iso_checked = True  # once per run, every suite calls this
+        results.record(not newer, "the ISO is newer than build.sh and the package lists", message)
+    elif newer:
+        results.info(message)
 
 
 def vm_pid():
@@ -812,12 +822,13 @@ def suite_static(results):
     for script in scripts:
         run = subprocess.run(["bash", "-n", script], cwd=SRC, capture_output=True, text=True)
         results.record(run.returncode == 0, f"bash -n {script}", run.stderr)
+    # a check that cannot run is a failure, not a note: green must mean everything ran
     if shutil.which("shellcheck"):
         for script in scripts + ["skel/.bash_profile"]:
             run = subprocess.run(["shellcheck", script], cwd=SRC, capture_output=True, text=True)
             results.record(run.returncode == 0, f"shellcheck {script}", run.stdout)
     else:
-        results.info("shellcheck is not installed, skipped")
+        results.record(False, "shellcheck is installed", "shellcheck is missing: sudo pacman -S shellcheck")
     run = subprocess.run(["tools/check_packages.sh"], cwd=SRC, capture_output=True, text=True)
     results.record(run.returncode == 0, "package lists", run.stdout + run.stderr)
     if shutil.which("cargo") and (PIVOS_SETTINGS / "Cargo.toml").exists():
@@ -1334,7 +1345,8 @@ SUITES = {"static": suite_static, "live": suite_live, "refuse": suite_refuse,
           "install": suite_install, "check": suite_check, "reinstall": suite_reinstall, "keep-cache": suite_keep_cache,
           "layers": suite_layers, "dualboot": suite_dualboot, "ram": suite_ram,
           "passwords": suite_passwords}
-ALL = ["static", "live", "refuse", "install", "reinstall", "layers", "dualboot"]
+# "VM tests green" = this whole list in one run, 0 FAIL (ram and passwords are not part of it)
+ALL = ["static", "live", "refuse", "install", "reinstall", "keep-cache", "layers", "dualboot"]
 
 
 def main():
@@ -1366,7 +1378,7 @@ def main():
         print(f"ERROR: {err}", file=sys.stderr)
         return 2
 
-    results = Results()
+    results = Results(strict=args.command == "all")
     for name in ALL if args.command == "all" else [args.command]:
         try:
             if name == "static":

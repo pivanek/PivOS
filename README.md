@@ -96,8 +96,9 @@ packages/      package lists, one package per line (# starts a comment)
 
 ## Building and testing
 
-You need an Arch-based host with `archiso`, and a UEFI virtual machine for testing
-(QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough). Until the `[pivos]` repository
+You need a CachyOS host with `archiso` (the build needs the [cachyos] repository) and
+`shellcheck` (`tests/pivos-test static` fails without it), and a UEFI virtual machine for
+testing (QEMU/KVM with OVMF, 2 GB RAM and a 20 GB disk are enough). Until the `[pivos]` repository
 is published, also a local build of it: clone pivos-settings next to PivOS and run its
 `tools/build-repo.sh` (needs Rust: `sudo pacman -S rustup && rustup default stable`).
 
@@ -159,6 +160,7 @@ tests/pivos-test refuse      # the installer stops on bad input, the disk stays 
 tests/pivos-test install     # fresh install, boot, graphical login, system checks
 tests/pivos-test check       # only the checks of install, on its disk (no download)
 tests/pivos-test reinstall   # reinstall of that disk: /home and the cache are kept
+tests/pivos-test keep-cache  # dev option 3 on that disk: a fresh install keeping only the cache
 tests/pivos-test layers      # reinstall of that disk with all optional layers
 tests/pivos-test dualboot    # install to a partition next to a fake Windows, which stays untouched
 tests/pivos-test all         # all of the above
@@ -166,6 +168,15 @@ tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, ke
 ```
 
 Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
+
+**VM tests green** means one `tests/pivos-test all` run on a fresh dev ISO built from the
+current `dev` branch, with 0 FAIL. `ram` and `passwords` are not part of it. A check that
+cannot run because a tool is missing (e.g. shellcheck) counts as a FAIL, not as skipped,
+and in `all` an ISO older than `build.sh` or the package lists is a FAIL too.
+
+The VM suites load the host: `static` can run any time, the short `live` and `refuse` when
+the host is idle, the long ones (`install`, `reinstall`, `keep-cache`, `layers`, `dualboot`,
+`all`) only when nothing else needs the machine.
 
 ## Disclaimer
 
