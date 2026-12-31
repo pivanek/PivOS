@@ -72,8 +72,10 @@ if (( DEV )); then echo ">> Dev ISO: VM guest tools, the package cache is kept";
 # CachyOS rebuilds core/extra for newer CPU levels; the glibc loader tells which levels
 # this CPU supports. AMD CPUs with x86-64-v4 (AVX-512) are Zen 4/5, which have their own
 # repos (the same choice as the official cachyos-repo.sh).
+# grep reads a process substitution, not a pipe: with pipefail, grep -q quitting early could
+# kill the writer with SIGPIPE and make the check fail although the line was there
 cpu_level_supported() {
-  /lib/ld-linux-x86-64.so.2 --help | grep -q "$1 (supported, searched)"
+  grep -q "$1 (supported, searched)" < <(/lib/ld-linux-x86-64.so.2 --help)
 }
 if cpu_level_supported x86-64-v4 && grep -q AuthenticAMD /proc/cpuinfo; then
   CACHY_SUFFIX=znver4 CACHY_MIRRORLIST=cachyos-v4-mirrorlist CPU_NOTE="AMD Zen 4/5 optimized"
@@ -175,7 +177,7 @@ MODEL=$(lsblk -dno MODEL "$DISK" | xargs)   # xargs trims spaces; virtio disks h
 # BitLocker/NTFS partitions elsewhere on the disk: usually Windows
 WINDOWS_PARTS=$(lsblk -nlo NAME,FSTYPE "$DISK" | awk '$2 == "ntfs" || $2 == "BitLocker" {print "/dev/" $1}' | xargs)
 HAS_BITLOCKER=0
-if lsblk -nlo FSTYPE "$DISK" | grep -qx BitLocker; then HAS_BITLOCKER=1; fi
+if grep -qx BitLocker < <(lsblk -nlo FSTYPE "$DISK"); then HAS_BITLOCKER=1; fi
 
 if (( ON_PARTITION )); then
   # the existing EFI system partition of the disk; PivOS adds GRUB to it, nothing is deleted
