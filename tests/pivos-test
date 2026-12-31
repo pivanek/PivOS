@@ -28,10 +28,13 @@ Test suites:
                                 pivos-settings package from out/pivos-repo)
   pivos-test all                static, live, refuse, install, reinstall, keep-cache, layers,
                                 dualboot
+  pivos-test full               "all" plus the checks of the optional extensions; by hand
+                                before each milestone release (v0.3, v0.4, ...)
 
 The regular suites check only the core app, pivos-settings: installed as a package, it
 starts, its autostart commands run. The other apps are optional extensions, tested in their
-own repositories (../PivOS-Apps) and here only by the extension checks.
+own repositories (../PivOS-Apps) and here only by the extension checks (EXTENSIONS): in
+"full", or in any suite with --extensions.
 
 "VM tests green" = one "pivos-test all" run on a fresh dev ISO built from the current dev
 branch, 0 FAIL. A check that cannot run because a tool is missing (shellcheck, ...) is a
@@ -1392,10 +1395,12 @@ ALL = ["static", "live", "refuse", "install", "reinstall", "keep-cache", "layers
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in [*SUITES, "all"]:
+    for name in [*SUITES, "all", "full"]:
         p = sub.add_parser(name)
         p.add_argument("--no-sync", action="store_true",
                        help="test the ISO as built, without copying the working tree into it")
+        p.add_argument("--extensions", action="store_true",
+                       help="also run the checks of the optional extensions (always on in full)")
         p.add_argument("--watch", action="store_true",
                        help="show the VM's screen in a window while the test runs (do not type into it)")
     vm = sub.add_parser("vm")
@@ -1406,8 +1411,9 @@ def main():
     vm.add_argument("--watch", action="store_true", help="start: show the VM's screen in a window")
     vm.add_argument("--timeout", type=int, default=600, help="exec: seconds to wait")
     args = parser.parse_args()
-    global WATCH
+    global WATCH, EXTENSIONS_ON
     WATCH = args.watch
+    EXTENSIONS_ON = args.command == "full" or getattr(args, "extensions", False)
     WORK.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
 
@@ -1418,8 +1424,10 @@ def main():
         print(f"ERROR: {err}", file=sys.stderr)
         return 2
 
-    results = Results(strict=args.command == "all")
-    for name in ALL if args.command == "all" else [args.command]:
+    results = Results(strict=args.command in ("all", "full"))
+    if EXTENSIONS_ON:
+        results.info("extension checks: " + ", ".join(ext["name"] for ext in EXTENSIONS))
+    for name in ALL if args.command in ("all", "full") else [args.command]:
         try:
             if name == "static":
                 suite_static(results)

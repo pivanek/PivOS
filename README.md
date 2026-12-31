@@ -165,6 +165,7 @@ tests/pivos-test keep-cache  # dev option 3 on that disk: a fresh install keepin
 tests/pivos-test layers      # reinstall of that disk with all optional layers
 tests/pivos-test dualboot    # install to a partition next to a fake Windows, which stays untouched
 tests/pivos-test all         # all of the above
+tests/pivos-test full        # all + the checks of the optional extensions (before each milestone)
 tests/pivos-test vm --help   # one VM under manual control: exec, screenshot, keys
 ```
 
@@ -172,7 +173,9 @@ Results are in `out/test/`: `results.txt`, `shots/*.png` and `logs/*.log`.
 
 The regular suites check only the core app, pivos-settings (installed as a package, it
 starts, its autostart commands run). The other apps are optional extensions: they are
-tested in their own repositories in `../PivOS-Apps/`. `passwords` installs the
+tested in their own repositories in `../PivOS-Apps/`, and here by `full` (`all` plus the
+extension checks, run by hand before each milestone release) or by any suite with
+`--extensions`. An extension adds its checks to `EXTENSIONS` in `tests/pivos-test`. `passwords` installs the
 pivos-settings package from the local `[pivos]` build (`out/pivos-repo`).
 
 **VM tests green** means one `tests/pivos-test all` run on a fresh dev ISO built from the
