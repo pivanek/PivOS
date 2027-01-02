@@ -223,7 +223,8 @@ Media keys and headset buttons (play/pause, next, previous, stop) go to the play
 was active last, over MPRIS (`playerctl` and `playerctld`): browsers, Spotify, VLC and
 other players that support MPRIS. Volume keys change the default output (`wpctl`).
 
-`[pivos]` works on any Arch-based system:
+`[pivos]` is published and is meant for PivOS only (CachyOS with its repositories and kernel);
+the installer adds it to `pacman.conf`:
 
 ```
 [pivos]
@@ -235,6 +236,7 @@ Server = https://github.com/pivanek/PivOS/releases/download/repo
 publishes its package in its own GitHub release (on a version tag); the workflow
 `pivos-repo` here takes the latest of each and publishes them with one database in this
 repository's release `repo` (by hand from Actions, daily, and when the list changes).
+How to release an app: [docs/releasing-an-app.md](docs/releasing-an-app.md).
 
 Locally, `tools/pivos-repo.sh --build` builds every app cloned next to PivOS and makes
 `out/pivos-repo` (an app without a local clone comes from its latest release). `build.sh`
