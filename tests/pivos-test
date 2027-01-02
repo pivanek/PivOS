@@ -857,7 +857,7 @@ def check_settings(results, user, label):
     check(results, f"{label}: pivos-settings mouse reads rc.xml", f"{env} pivos-settings mouse",
           r"(?m)^mouse +speed -?\d\.\d\d  accel (on|off) ")
     check(results, f"{label}: pivos-settings time reads timedatectl", f"{env} pivos-settings time",
-          r"(?m)^timezone +\S+/\S+\n^ntp +(yes|no) ")
+          r"(?m)^timezone +(\S+/\S+|UTC)\n^ntp +(yes|no) ")  # live ISO: UTC, installed: Region/City
     check(results, f"{label}: pivos-settings lists startup apps", f"{env} pivos-settings autostart list",
           r"(?m)^started at login: (yes|no)")
     # a dependency nothing needs is offered for removal, a system package is not
